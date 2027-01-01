@@ -117,6 +117,9 @@
 "Effect" = "效果";
 "Off" = "关闭";
 "Swipe between home screen pages. The effect is recorded for your icon layout and recorded again when the layout changes; it stays until a respring. Effects by the authors of Cylinder and Cylinder Reborn." = "在主屏幕页面之间滑动即可看到效果。效果按您的图标布局录制，布局变化时会重新录制，并保持到注销为止。效果由 Cylinder 和 Cylinder Reborn 的作者制作。";
+"SpringBoard crashed" = "SpringBoard 崩溃了";
+"It happened while %@ was calling “%@”. That tweak may be the cause." = "崩溃发生在“%@”调用“%@”时。原因可能是这个插件。";
+"Turn off this tweak" = "关闭此插件";
 "Already injected" = "已注入";
 "The tweaks are running. To start other tweaks, close this app, open it again and tap Inject." = "插件正在运行。要启动其他插件，请关闭本应用后重新打开，再点按“注入”。";
 "Another app is being entered right now." = "正在注入另一个应用。";
@@ -213,3 +216,13 @@
 "Toggle" = "切换";
 "Turn On" = "打开";
 "Turn Off" = "关闭";
+"When iOS asks to allow the paste" = "iOS 询问是否允许粘贴时";
+"Show the question" = "显示询问";
+"Always allow" = "始终允许";
+"Never allow" = "始终不允许";
+"Search all sources" = "搜索所有源";
+"Search this source" = "搜索此源";
+"Search installed tweaks" = "搜索已安装的插件";
+"Nothing found." = "未找到结果。";
+"None of them is on" = "均未开启";
+"its repo.json has a mistake: %@" = "其 repo.json 有错误：%@";

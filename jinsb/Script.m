@@ -21,6 +21,7 @@
 #import "Prefs.h"
 #import "Sources.h"
 #import "Resident.h"
+#import "LastCall.h"
 #import <UIKit/UIKit.h>
 #import <JavaScriptCore/JavaScriptCore.h>
 extern id rl_object_for_pointer(const void *remote);       // TweakRT.m
@@ -220,7 +221,19 @@ static JSValue *js_send(JSContext *c, JSValue *target, NSString *name, JSValue *
     int family = rl_sel_family(name.UTF8String);
     if (family == 2) CFRetain((__bridge CFTypeRef)obj);                 // init consumes its receiver
     rl_refused = NULL;
-    @try { [inv invokeWithTarget:obj]; } @catch (id e) { fail(c, @"%@: %@", name, e); return nil; }
+    uint64_t began = clock_gettime_nsec_np(CLOCK_UPTIME_RAW); id raised = nil;
+#ifndef RL_APP_ENGINE
+    last_call outer = last_call_begin(c.name.UTF8String, name.UTF8String, (int)g_inj_sbpid);
+#endif
+    @try { [inv invokeWithTarget:obj]; } @catch (id e) { raised = e; }
+    // a message that got no answer: the log names the script (the bridge only knows the message)
+    double took = (clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - began) / 1e9; BOOL ended = took > 1 && !inj_target_alive();
+    if (took > 5 || ended) rl_log(@"[JS %@] %@ took %.0f s%@", c.name, name, took, ended ? [NSString stringWithFormat:@", and %@ has ended", inj_target_bundle() ?: @"SpringBoard"] : @"");
+#ifndef RL_APP_ENGINE
+    if (!ended) last_call_end(&outer);
+    else if (last_call_ended()) { NSDictionary *info = @{ @"who": c.name ?: @"", @"what": name }; dispatch_async(dispatch_get_main_queue(), ^{ [NSNotificationCenter.defaultCenter postNotificationName:LastCallEnded object:nil userInfo:info]; }); }
+#endif
+    if (raised) { fail(c, @"%@: %@", name, raised); return nil; }
     if (rl_refused) { fail(c, @"%@: %s", name, rl_refused); rl_refused = NULL; return nil; }
     const char *rt = skip_qualifiers(sig.methodReturnType); if (*rt == 'v') return [JSValue valueWithUndefinedInContext:c];
     NSMutableData *r = [NSMutableData dataWithLength:MAX(sig.methodReturnLength, 16)]; [inv getReturnValue:r.mutableBytes];

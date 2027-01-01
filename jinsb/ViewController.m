@@ -12,10 +12,12 @@
 #import "Kernel.h"
 extern int inject_bootstrap(void);  // Inject.m
 #import "Bridge.h"
+#import "LastCall.h"
+#import "Sources.h"
 #include <fcntl.h>
 #include <mach/mach.h>
 #include <objc/message.h>
-extern int g_inj_local; extern int inject_local(void); extern int g_inj_ready; extern void rl_selftest(void);
+extern int g_inj_local; extern int inject_local(void); extern int g_inj_ready; extern uint64_t g_inj_sbpid; extern void rl_selftest(void);
 static void inject_hook(void) { int r = inject_bootstrap(); app_log(r == 2 ? "[INJ] RESULT: target threads armed" : r ? "[INJ] RESULT: bootstrap failed" : "[INJ] RESULT: SpringBoard call channel ready"); }
 
 #include <pthread.h>
@@ -116,7 +118,7 @@ static void log_device(void) {
 }
 @end
 
-@implementation MainViewController { UITextView *_tv; BOOL _busy; void (^_done)(void); }
+@implementation MainViewController { UITextView *_tv; BOOL _busy; NSString *_crashed, *_crashCall; BOOL _ended; void (^_done)(void); }
 + (instancetype)shared { static MainViewController *c; static dispatch_once_t once; dispatch_once(&once, ^{ c = [self new]; }); return c; }
 - (BOOL)busy { return _busy; }
 - (void)injectThen:(void (^)(void))done { void (^before)(void) = _done; _done = ^{ if (before) before(); done(); }; [self inject]; }       // (with one already running: called when that one is through)
@@ -155,14 +157,33 @@ static void log_device(void) {
     // Inject on launch: only when the user asked for it, the app was opened normally (not by a launch argument), and the
     // last run did not end during or right after an injection - otherwise a tweak that takes SpringBoard down would do it
     // again before the user can turn it off.
+    NSString *who = nil, *what = nil;
+    if (last_call_open([NSSearchPathForDirectoriesInDomains(NSLibraryDirectory, NSUserDomainMask, YES).firstObject stringByAppendingPathComponent:@"last_call"], &who, &what)) {
+        rl_log(@"[JS %@] SpringBoard ended in the last run while this tweak was calling %@", who, what); _crashed = who; _crashCall = what; }
+    last_call_stay_open([NSSearchPathForDirectoriesInDomains(NSLibraryDirectory, NSUserDomainMask, YES).firstObject stringByAppendingPathComponent:@"last_call_stay"]);
+    if (!_crashed && last_call_stayed(&who, &what)) { rl_log(@"[JS %@] SpringBoard ended while this tweak was calling %@", who, what); _crashed = who; _crashCall = what; }
+    // (when this app outlives SpringBoard: the next time it is opened)
+    [NSNotificationCenter.defaultCenter addObserverForName:LastCallEnded object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *n) {
+        self->_ended = YES; self->_crashed = n.userInfo[@"who"]; self->_crashCall = n.userInfo[@"what"]; [self showCrash]; }];
+    [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(showCrash) name:UIApplicationDidBecomeActiveNotification object:nil];
     BOOL byArgs = [args containsObject:@"inject"] || [args containsObject:@"local"] || [args containsObject:@"ktest"] || [args containsObject:@"respring"];
     if (pref_on(kInjectOnLaunch) && !byArgs) {
-        if (pref_on(kUnsettled)) app_log("[INJ] inject on launch skipped: the last run ended during or just after an injection");
+        if (_crashed) app_log("[INJ] inject on launch skipped: SpringBoard ended during a call of a tweak");
+        else if (pref_on(kUnsettled)) app_log("[INJ] inject on launch skipped: the last run ended during or just after an injection");
         else dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC), dispatch_get_main_queue(), ^{
             if (UIApplication.sharedApplication.applicationState != UIApplicationStateBackground) { [self inject]; return; }
             __block id seen = [NSNotificationCenter.defaultCenter addObserverForName:UIApplicationDidBecomeActiveNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *n) {      // started in the background, where KeepRunning.m decides: once the user opens it
                 [NSNotificationCenter.defaultCenter removeObserver:seen]; seen = nil; if (!g_rl_ready && !pref_on(kUnsettled)) [self inject]; }]; });
     }
+}
+- (void)viewDidAppear:(BOOL)animated { [super viewDidAppear:animated]; keep_still_here(); [self showCrash]; }
+- (void)showCrash {         // once, when the user looks at this page
+    NSString *who = nil, *what = nil; if (!_crashed && last_call_stayed(&who, &what)) { rl_log(@"[JS %@] SpringBoard ended while this tweak was calling %@", who, what); _crashed = who; _crashCall = what; }
+    NSString *identifier = _crashed; if (!identifier || !self.view.window || self.presentedViewController || UIApplication.sharedApplication.applicationState != UIApplicationStateActive) return;
+    _crashed = nil; if (_ended) { _ended = NO; last_call_clear(); }
+    NSDictionary *p = sources_installed_package(identifier); NSString *name = [p[@"name"] isKindOfClass:NSString.class] ? p[@"name"] : identifier;
+    [self alert:T(@"SpringBoard crashed") text:[NSString stringWithFormat:T(@"It happened while %@ was calling “%@”. That tweak may be the cause."), name, _crashCall]
+         action:rl_tweak_on(identifier) ? [UIAlertAction actionWithTitle:T(@"Turn off this tweak") style:UIAlertActionStyleDefault handler:^(UIAlertAction *x) { rl_tweak_set(identifier, NO); }] : nil];
 }
 - (void)openSettings { [self.navigationController pushViewController:[JinsbSettingsViewController new] animated:YES]; }
 - (void)scrollViewWillBeginDragging:(UIScrollView *)v { self.reading = YES; }
@@ -173,8 +194,7 @@ static void log_device(void) {
 - (void)viewDidDisappear:(BOOL)animated { [super viewDidDisappear:animated]; self.reading = NO; [self refresh]; }
 - (void)refresh { if (self.reading) return; NSString *t = app_log_text(); if (t.length > 60000) t = [t substringFromIndex:t.length - 60000]; _tv.text = t; [_tv scrollRangeToVisible:NSMakeRange(_tv.text.length, 0)]; }
 // (the respring can take the app down before the system has written a setting changed a moment ago)
-- (void)respring { settled(); keep_stopping(); respring_present(self); }
-- (void)viewDidAppear:(BOOL)animated { [super viewDidAppear:animated]; keep_still_here(); }
+- (void)respring { settled(); keep_stopping(); last_call_stop((int)g_inj_sbpid); respring_present(self); }
 - (void)alert:(NSString *)title text:(NSString *)text action:(UIAlertAction *)action {
     UIAlertController *a = [UIAlertController alertControllerWithTitle:title message:text preferredStyle:UIAlertControllerStyleAlert];
     if (action) [a addAction:action]; [a addAction:[UIAlertAction actionWithTitle:action ? T(@"Cancel") : T(@"OK") style:UIAlertActionStyleCancel handler:nil]]; [self presentViewController:a animated:YES completion:nil];

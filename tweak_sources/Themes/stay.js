@@ -1,6 +1,6 @@
 // Themes as a script that lives in SpringBoard and needs jinsb no more (jinsb/Resident.m). SpringBoard reads the pictures from
 // jinsb's folder itself. Tweak.x is the same tweak inside jinsb: it takes over where SpringBoard may not read there.
-const TAG = 0x54484D, files = cls("NSFileManager").defaultManager(), folder = pref("_documents") + "/Themes", images = cls("NSCache").alloc().init();
+const TAG = 0x54484D, files = cls("NSFileManager").defaultManager(), images = cls("NSCache").alloc().init(); let folder = pref("_documents") + "/Themes";
 if (!files.isReadableFileAtPath_(folder) || !files.contentsOfDirectoryAtPath_error_(folder, null)) throw new Error("the folder of the themes cannot be read from here");
 let pictures = null, own = false, waiting = null;          // bundle identifier (lower case) -> picture; the pictures bring their own shape
 
@@ -31,5 +31,6 @@ if (!hook("SBIconView", "setIcon:", (self, orig) => {
   orig(); if (!pictures || !pictures.size) return; if (waiting) { waiting.add(self); return; }
   waiting = new Set([self]); after(0, () => { const list = waiting; waiting = null; each(list); });
 })) throw new Error("no icons");
-read(); if (pictures) all(); onPrefs(() => { all(true); read(); all(); });
+read(); if (pictures) all(); onPrefs(() => { folder = pref("_documents") + "/Themes"; all(true); read();       // (an update of jinsb moves its folder)
+  all(); });
 onSwitch(on => { waiting = null; all(!on); });

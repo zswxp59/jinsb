@@ -19,9 +19,11 @@
 #import "Inject.h"
 #import "Pump.h"
 #import "Prefs.h"
+#import "LastCall.h"
 #import <UIKit/UIKit.h>
 #include <sys/utsname.h>
 #include <sys/mman.h>
+#include <fcntl.h>
 
 #define MEMORY 0x100000u                      // resident.js: slots, guards, cells, names
 #define LARGEST 0x30000u                      // a script beyond that does not fit through the bridge at once: Script.m's engine takes it
@@ -91,6 +93,13 @@ static NSString *build_id(void) { uint64_t h = 0xcbf29ce484222325ull; for (const
 static const char *machine(NSString *role, uint64_t router, uint64_t *out) {       // NULL = done, else what went wrong
     uint64_t vm = rl_m(rl_m(rl_class("JSVirtualMachine"), "alloc", 0), "init", 0), ctx = vm ? rl_m(rl_m(rl_class("JSContext"), "alloc", 0), "initWithVirtualMachine:", 1, vm) : 0; if (vm) rl_release_later(vm); if (!ctx) return "no JavaScript context";
     uint64_t mem = rl_c("mmap", 6, 0ull, (uint64_t)MEMORY, (uint64_t)(PROT_READ | PROT_WRITE), (uint64_t)(MAP_PRIVATE | MAP_ANON), 0xffffffffull, 0ull); if (!mem || (mem & 0xfff)) { rl_release_later(ctx); return "no memory"; }
+#ifndef RL_APP_ENGINE
+    extern uint64_t g_inj_sbpid; const char *file = router ? last_call_stay_path((int)g_inj_sbpid) : NULL;       // the last page is a file this app can read after a crash; where that fails it is memory like the rest
+    int fd = file ? (int)rl_c("open", 2, rl_cstr(file), (uint64_t)O_RDWR) : -1;
+    if (fd >= 0) { uint64_t at = mem + MEMORY - LAST_CALL_PAGE; if (rl_c("mmap", 6, at, (uint64_t)LAST_CALL_PAGE, (uint64_t)(PROT_READ | PROT_WRITE), (uint64_t)(MAP_SHARED | MAP_FIXED), (uint64_t)fd, 0ull) != at) rl_c("mmap", 6, at, (uint64_t)LAST_CALL_PAGE, (uint64_t)(PROT_READ | PROT_WRITE), (uint64_t)(MAP_PRIVATE | MAP_ANON | MAP_FIXED), 0xffffffffull, 0ull);
+        rl_c("close", 1, (uint64_t)fd); }
+    if (router && fd < 0) rl_log(@"[STAY] no record of the last call: a crash will not name the tweak");
+#endif
     uint64_t first[3] = { rl_fn("dlsym"), rl_sel("invokeUsingIMP:"), router }; put(mem, first, sizeof first);       // (all 64 bits: an object of SpringBoard has a tag in the upper ones)
     uint64_t ref = rl_m(ctx, "JSGlobalContextRef", 0), buf = rl_c("JSObjectMakeArrayBufferWithBytesNoCopy", 6, ref, mem, (uint64_t)MEMORY, 0ull, 0ull, 0ull); if (!buf) { rl_release_later(ctx); return "no buffer"; }
     rl_c("JSValueProtect", 2, ref, buf); uint64_t value = rl_m_retained(rl_class("JSValue"), "valueWithJSValueRef:inContext:", 2, buf, ctx);

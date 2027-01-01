@@ -77,12 +77,12 @@ static int is_arm64e(NSString *file) {      // apps from the App Store are arm64
 // The keyboard of every app is shown by one process, InputUI (the keys are drawn by the app). It is not opened like an app: it wakes when a keyboard is
 // asked for, so this app asks for one.
 NSString *const KeyboardApp = @"com.apple.InputUI";
-static UITextField *gField;
+static UITextView *gField;             // (takes pictures too, to try a paste)
 void show_keyboard(BOOL on) {
     dispatch_sync(dispatch_get_main_queue(), ^{
-        if (!on) { if (gField.text.length) rl_log(@"[KEYBOARD] typed: %@", gField.text); [gField resignFirstResponder]; [gField removeFromSuperview]; gField = nil; return; }
+        if (!on) { if (gField.text.length) { __block int pictures = 0; [gField.textStorage enumerateAttribute:NSAttachmentAttributeName inRange:NSMakeRange(0, gField.textStorage.length) options:0 usingBlock:^(id a, NSRange r, BOOL *stop) { pictures += a != nil; }]; rl_log(@"[KEYBOARD] typed: %@ (%d pictures)", gField.text, pictures); } [gField resignFirstResponder]; [gField removeFromSuperview]; gField = nil; return; }
         UIWindow *w = nil; for (UIWindowScene *sc in UIApplication.sharedApplication.connectedScenes) if ([sc isKindOfClass:UIWindowScene.class]) w = w ?: sc.keyWindow ?: sc.windows.firstObject;
-        gField = gField ?: [[UITextField alloc] initWithFrame:CGRectMake(-50, 0, 10, 10)]; [w addSubview:gField]; [gField becomeFirstResponder]; });
+        gField = gField ?: [[UITextView alloc] initWithFrame:CGRectMake(-50, 0, 10, 10)]; gField.allowsEditingTextAttributes = YES; [w addSubview:gField]; [gField becomeFirstResponder]; });
 }
 static void kernel_part(void) { int r = gNow->bootstrap(); if (r == 0) *gNow->armed = 1; app_log(r == 2 || r == 0 ? "[APPS] the app's threads are prepared" : "[APPS] the app could not be prepared"); }
 static NSString *enter(NSString *bundle) {

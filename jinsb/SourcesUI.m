@@ -163,6 +163,41 @@ static void show_package(SourceCell *cell, NSDictionary *p, UIViewController *fr
 }
 @end
 
+// ---------------- search ----------------
+UISearchController *search_field(UIViewController *page, UIViewController *results, id<UISearchResultsUpdating> updater, NSString *placeholder) {
+    UISearchController *s = [[UISearchController alloc] initWithSearchResultsController:results]; s.searchResultsUpdater = updater; s.obscuresBackgroundDuringPresentation = results != nil; s.searchBar.placeholder = placeholder;
+    s.searchBar.autocapitalizationType = UITextAutocapitalizationTypeNone; s.searchBar.autocorrectionType = UITextAutocorrectionTypeNo;
+    page.navigationItem.searchController = s; page.navigationItem.hidesSearchBarWhenScrolling = NO; page.navigationItem.preferredSearchBarPlacement = UINavigationItemSearchBarPlacementStacked; page.definesPresentationContext = YES; return s;
+}
+// What a search finds, in every source or in one. Shown over the page with the search field.
+@interface FoundViewController : UITableViewController <UISearchResultsUpdating>
+@property (nonatomic, copy) NSString *url;              // nil: every source
+@property (nonatomic, weak) UIViewController *page;
+@end
+@implementation FoundViewController { NSString *_query; NSArray<NSDictionary *> *_found; NSDictionary<NSString *, NSString *> *_names; }
+- (void)viewDidLoad {
+    [super viewDidLoad]; [self.tableView registerClass:SourceCell.class forCellReuseIdentifier:@"f"]; self.tableView.rowHeight = UITableViewAutomaticDimension; self.tableView.estimatedRowHeight = 76; self.tableView.keyboardDismissMode = UIScrollViewKeyboardDismissModeOnDrag;
+    [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(reload) name:SourcesChanged object:nil];
+}
+- (void)updateSearchResultsForSearchController:(UISearchController *)s {
+    NSString *q = [s.searchBar.text stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet]; if ([q isEqual:_query]) return; _query = q; [self reload]; if (_found.count) [self.tableView scrollToRowAtIndexPath:[NSIndexPath indexPathForRow:0 inSection:0] atScrollPosition:UITableViewScrollPositionTop animated:NO]; }
+- (void)reload {
+    NSMutableDictionary *names = [NSMutableDictionary dictionary]; for (NSDictionary *s in sources_all()) names[s[@"url"]] = s[@"name"]; _names = names;
+    _found = _query.length ? sources_search(_query, _url) : @[]; [self.tableView reloadData];
+}
+- (NSInteger)tableView:(UITableView *)tv numberOfRowsInSection:(NSInteger)s { return _found.count; }
+- (NSString *)tableView:(UITableView *)tv titleForFooterInSection:(NSInteger)s { return _query.length && !_found.count ? T(@"Nothing found.") : nil; }
+- (UITableViewCell *)tableView:(UITableView *)tv cellForRowAtIndexPath:(NSIndexPath *)ip {
+    SourceCell *cell = [tv dequeueReusableCellWithIdentifier:@"f" forIndexPath:ip]; NSDictionary *p = _found[ip.row]; show_package(cell, p, self);
+    if (!_url && _names[p[@"source"]]) cell.line1.text = [NSString stringWithFormat:@"%@ · %@", cell.line1.text, _names[p[@"source"]]];
+    return cell;
+}
+- (void)tableView:(UITableView *)tv didSelectRowAtIndexPath:(NSIndexPath *)ip { [tv deselectRowAtIndexPath:ip animated:YES]; [self.page.navigationController pushViewController:[[PackageViewController alloc] initWithPackage:_found[ip.row]] animated:YES]; }
+@end
+static UISearchController *search_sources(UIViewController *page, NSString *url) {
+    FoundViewController *f = [[FoundViewController alloc] initWithStyle:UITableViewStyleInsetGrouped]; f.url = url; f.page = page; return search_field(page, f, f, url ? T(@"Search this source") : T(@"Search all sources"));
+}
+
 // ---------------- a source's packages ----------------
 @interface PackagesViewController : UITableViewController
 @property (nonatomic, copy) NSString *url;
@@ -171,7 +206,7 @@ static void show_package(SourceCell *cell, NSDictionary *p, UIViewController *fr
 - (instancetype)initWithURL:(NSString *)url { if ((self = [super initWithStyle:UITableViewStyleInsetGrouped])) _url = [url copy]; return self; }
 - (void)viewDidLoad {
     [super viewDidLoad]; [self.tableView registerClass:SourceCell.class forCellReuseIdentifier:@"p"]; self.tableView.rowHeight = UITableViewAutomaticDimension; self.tableView.estimatedRowHeight = 76;
-    [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(reload) name:SourcesChanged object:nil]; [self reload];
+    [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(reload) name:SourcesChanged object:nil]; search_sources(self, _url); [self reload];
 }
 - (void)reload {
     _source = nil; for (NSDictionary *s in sources_all()) if ([s[@"url"] isEqualToString:_url]) _source = s;
@@ -206,16 +241,20 @@ static void show_package(SourceCell *cell, NSDictionary *p, UIViewController *fr
     [super viewDidLoad]; self.title = T(@"Sources"); [self.tableView registerClass:SourceCell.class forCellReuseIdentifier:@"s"]; [self.tableView registerClass:SourceCell.class forCellReuseIdentifier:@"u"]; self.tableView.rowHeight = UITableViewAutomaticDimension; self.tableView.estimatedRowHeight = 76;
     self.navigationItem.rightBarButtonItem = [[UIBarButtonItem alloc] initWithBarButtonSystemItem:UIBarButtonSystemItemAdd target:self action:@selector(add)];
     self.refreshControl = [UIRefreshControl new]; [self.refreshControl addTarget:self action:@selector(refresh) forControlEvents:UIControlEventValueChanged];
-    [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(reload) name:SourcesChanged object:nil]; [self reload];
+    [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(reload) name:SourcesChanged object:nil]; search_sources(self, nil); [self reload];
     sources_refresh(nil);
     // unattended runs: "source=<url>" adds a source, "install=<id>" installs that package from whichever source has it,
-    // "show=packages" opens the built-in source, "show=package:<id>" one package
+    // "show=packages" opens the built-in source, "show=source:<url>" another one, "show=package:<id>" one package, "forget=<url>" removes
+    // a source, "search=<text>" searches (also in the Tweaks tab)
     for (NSString *arg in NSProcessInfo.processInfo.arguments) {
         if ([arg hasPrefix:@"source="]) rl_log(@"[SOURCES] add %@: %@", [arg substringFromIndex:7], sources_add([arg substringFromIndex:7]) ?: @"added");
         if ([arg hasPrefix:@"install="]) { NSString *identifier = [arg substringFromIndex:8];
             dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 4 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{ NSDictionary *p = sources_available_package(identifier);
                 if (!p) { rl_log(@"[SOURCES] install %@: no source has it", identifier); return; }
                 sources_install(p, ^(NSString *error) { rl_log(@"[SOURCES] install %@: %@", identifier, error ?: @"done"); }); }); }
+        if ([arg hasPrefix:@"forget="]) sources_remove([arg substringFromIndex:7]);
+        if ([arg hasPrefix:@"show=source:"]) [self.navigationController pushViewController:[[PackagesViewController alloc] initWithURL:[arg substringFromIndex:12]] animated:NO];
+        if ([arg hasPrefix:@"search="]) dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 2 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{ UISearchController *s = self.navigationController.topViewController.navigationItem.searchController; s.active = YES; s.searchBar.text = [arg substringFromIndex:7]; });
         if ([arg hasPrefix:@"uninstall="]) sources_uninstall([arg substringFromIndex:10]);
         if ([arg isEqualToString:@"show=packages"]) [self.navigationController pushViewController:[[PackagesViewController alloc] initWithURL:kDefaultSourceURL] animated:NO];
         if ([arg hasPrefix:@"show=package:"]) { NSDictionary *p = sources_available_package([arg substringFromIndex:13]); if (p) [self.navigationController pushViewController:[[PackageViewController alloc] initWithPackage:p] animated:NO]; }

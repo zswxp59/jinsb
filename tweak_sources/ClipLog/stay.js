@@ -1,14 +1,14 @@
 // ClipLog as a script that lives in SpringBoard and needs jinsb no more (jinsb/Resident.m). Tweak.x is the same tweak inside
 // jinsb: it takes over where SpringBoard may not write into jinsb's folder. Both keep the same list: Library/ClipLog of jinsb,
 // history.plist and one file per image.
-const app = () => cls("UIApplication").sharedApplication(), files = cls("NSFileManager").defaultManager(), folder = String(pref("_documents")).replace(/\/Documents$/, "/Library/ClipLog"), LIST = folder + "/history.plist", TAG = 0x434C47;
+const app = () => cls("UIApplication").sharedApplication(), files = cls("NSFileManager").defaultManager(), home = () => String(pref("_documents")).replace(/\/Documents$/, "/Library/ClipLog"), TAG = 0x434C47; let folder = home();
 if (!files.createDirectoryAtPath_withIntermediateDirectories_attributes_error_(folder, true, null, null) || !files.isWritableFileAtPath_(folder)) throw new Error("the folder of the list cannot be written from here");
 const safe = (what, fn) => { try { return fn(); } catch (e) { log(what + ": " + e); } };
 
 // ---- the list ---- an entry: { text, date } or { file, type, size, date }
-const stored = cls("NSDictionary").dictionaryWithContentsOfFile_(LIST) || {}; let recent = stored.recents || [], kept = stored.favorites || [];
+const stored = cls("NSDictionary").dictionaryWithContentsOfFile_(folder + "/history.plist") || {}; let recent = stored.recents || [], kept = stored.favorites || [];
 const pathOf = e => folder + "/" + String(e.file).split("/").pop(), drop = e => { if (e.file) files.removeItemAtPath_error_(pathOf(e), null); };
-function save() { const d = cls("NSPropertyListSerialization").dataWithPropertyList_format_options_error_({ recents: recent, favorites: kept }, 200, 0, null); if (!d || !d.writeToFile_atomically_(LIST, true)) log("the list could not be written"); }
+function save() { const d = cls("NSPropertyListSerialization").dataWithPropertyList_format_options_error_({ recents: recent, favorites: kept }, 200, 0, null); if (!d || !d.writeToFile_atomically_(folder + "/history.plist", true)) log("the list could not be written"); }
 function trim() {
   const most = Number(pref("items")) >= 10 ? Number(pref("items")) : 100; let images = 0;
   recent = recent.filter((e, i) => { if (e.file) images++; if (i < most && !(e.file && images > 40)) return true; drop(e); return false; });
@@ -24,9 +24,17 @@ function add(e) {
 // Paste"), which takes as long as they like. So nothing of it is read on the main thread: an operation queue does it, and its
 // result is looked for from time to time, for two minutes.
 const KINDS = [["com.compuserve.gif", "gif"], ["public.png", "png"], ["public.jpeg", "jpg"], ["public.heic", "heic"], ["org.webmproject.webp", "webp"], ["public.tiff", "tiff"]], board = () => cls("UIPasteboard").generalPasteboard();
+// iOS's question comes from the process "pasted" as an alert of SpringBoard. With the setting "allow" it is answered here and not
+// shown - only the one for a read of ours: one answer per read, within 5 seconds. What other apps ask is always shown.
+let asked = 0;
+if (!hook("SBAlertItemsController", "activateAlertItem:", (self, orig, item) => {
+  const how = String(pref("allow")), answer = how === "Always allow" ? 1 : how === "Never allow" ? 0 : -1;
+  if (answer < 0 || Date.now() - asked > 5000 || !item || !item.isKindOfClass_(cls("SBUserNotificationAlert")) || String(item.valueForKey_("alertSource")) !== "pasted") return orig();
+  asked = 0; after(0, () => { item._sendResponseAndCleanUp_(answer); log(answer ? "the paste was allowed" : "the paste was not allowed"); });
+})) log("iOS's question cannot be answered here");
 const queue = cls("NSOperationQueue").alloc().init(); queue.setMaxConcurrentOperationCount_(3); let seen = -1;
 function fetch(selector, argument, use) {
-  const op = cls("NSInvocationOperation").alloc().initWithTarget_selector_object_(board(), selector, argument), change = seen; let left = 480; queue.addOperation_(op);
+  const op = cls("NSInvocationOperation").alloc().initWithTarget_selector_object_(board(), selector, argument), change = seen; let left = 480; asked = Date.now(); queue.addOperation_(op);
   const wait = () => after(0.25, () => { if (change !== seen) return; if (!op.isFinished()) { if (left-- > 0) wait(); else log("nothing came: the app that copied did not hand it over, or iOS still asks"); return; } safe("pasteboard", () => use(op.result())); }); wait();
 }
 function takeImage(type, ending) {
@@ -163,4 +171,6 @@ function arrange(on) { const how = String(pref("open")); safe("keyboard swipe", 
 onPost("com.apple.pasteboard.notify.changed", () => { if (pref("late")) return; look(); lookAgain(seen, 0); });       // told of a change: nothing asks all the time
 onPost("com.34306.cliplog.toggle", () => safe("panel", show));                              // (RealActionButton)
 after(2, () => { if (seen < 0) safe("pasteboard", () => { seen = board().changeCount(); }); arrange(true); }); onPrefs(() => arrange(true));
+// An update of jinsb moves its folder, with what is in it; the new address comes when jinsb is opened. What was copied in between is saved then.
+onPrefs(() => { const now = home(); if (now === folder) return; folder = now; files.createDirectoryAtPath_withIntermediateDirectories_attributes_error_(folder, true, null, null); save(); });
 onSwitch(on => { if (!on) { open = false; if (window) window.setHidden_(true); } else safe("pasteboard", () => { seen = board().changeCount(); }); arrange(on); });
