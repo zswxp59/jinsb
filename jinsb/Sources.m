@@ -78,12 +78,12 @@ static NSURLSession *session(void) {
     return s;
 }
 static void get(NSURL *url, NSUInteger limit, void (^done)(NSData *data, NSString *error)) {
-    if (!url || !([url.scheme isEqualToString:@"https"] || [url.scheme isEqualToString:@"http"])) { done(nil, @"not a web address"); return; }
+    if (!url || !([url.scheme isEqualToString:@"https"] || [url.scheme isEqualToString:@"http"])) { done(nil, T(@"not a web address")); return; }
     [[session() dataTaskWithURL:url completionHandler:^(NSData *data, NSURLResponse *response, NSError *error) {
         NSInteger code = [response isKindOfClass:NSHTTPURLResponse.class] ? ((NSHTTPURLResponse *)response).statusCode : 0;
         if (error) done(nil, error.localizedDescription);
-        else if (code != 200) done(nil, [NSString stringWithFormat:@"the server answered %ld", (long)code]);
-        else if (data.length > limit) done(nil, @"the file is too large");
+        else if (code != 200) done(nil, [NSString stringWithFormat:T(@"the server answered %ld"), (long)code]);
+        else if (data.length > limit) done(nil, T(@"the file is too large"));
         else done(data, nil);
     }] resume];
 }
@@ -103,7 +103,7 @@ NSString *sources_add(NSString *url) {
     if (url.length && ![url containsString:@"://"]) url = [@"https://" stringByAppendingString:url];
     NSURL *u = [NSURL URLWithString:url];
     if (!u.host.length || !([u.scheme isEqualToString:@"https"] || [u.scheme isEqualToString:@"http"])) return T(@"That is not a web address.");
-    @synchronized (gLock) { for (NSDictionary *s in gSources) if ([s[@"url"] isEqualToString:url]) return T(@"That source is already in the list.");
+    @synchronized (gLock) { for (NSDictionary *s in gSources) if ([index_url(s[@"url"]) isEqual:index_url(url)]) return T(@"That source is already in the list.");
         [gSources addObject:[@{ @"url": url, @"name": u.host, @"packages": @[] } mutableCopy]]; }
     save_list(); changed(); fetch(url, nil);
     return nil;
@@ -157,6 +157,20 @@ NSDictionary *sources_available_package(NSString *identifier) {
         if ([p[@"id"] isEqualToString:identifier] && (!best || sources_compare_versions(p[@"version"], best[@"version"]) == NSOrderedDescending)) best = p;
     return best;
 }
+NSArray<NSDictionary *> *sources_updates(void) {
+    NSMutableArray *a = [NSMutableArray array]; NSArray *all = sources_all();
+    for (NSDictionary *have in sources_installed()) for (NSDictionary *s in all) { if (![s[@"url"] isEqual:have[@"source"]]) continue;       // (another source may use the same identifier for something else)
+        NSDictionary *best = nil; for (NSDictionary *p in s[@"packages"]) if ([p[@"id"] isEqual:have[@"id"]] && rl_device_fits(text(p[@"only"])) && sources_compare_versions(p[@"version"], best ? best[@"version"] : text(have[@"version"])) == NSOrderedDescending) best = p;
+        if (best) [a addObject:best]; }
+    return a;
+}
+static void update_next(NSArray<NSDictionary *> *left, NSString *first, void (^done)(NSString *)) {
+    if (!left.count) { if (done) done(first); return; }
+    sources_install(left[0], ^(NSString *error) { update_next([left subarrayWithRange:NSMakeRange(1, left.count - 1)], first ?: (error ? [NSString stringWithFormat:@"%@: %@", left[0][@"name"], error] : nil), done); });
+}
+void sources_update_all(void (^done)(NSString *error)) { update_next(sources_updates(), nil, done); }
+static NSMutableOrderedSet<NSString *> *waiting(void) { static NSMutableOrderedSet *s; static dispatch_once_t once; dispatch_once(&once, ^{ s = [NSMutableOrderedSet orderedSet]; }); return s; }
+NSArray<NSString *> *sources_waiting(void) { NSMutableOrderedSet *w = waiting(); @synchronized (w) { return [w.array copy]; } }
 void sources_install(NSDictionary *package, void (^done)(NSString *error)) {
     NSString *identifier = text(package[@"id"]); void (^finish)(NSString *) = ^(NSString *error) { changed(); dispatch_async(dispatch_get_main_queue(), ^{ if (done) done(error); }); };
     if (!valid_id(identifier)) { finish(T(@"The package has no usable identifier.")); return; }
@@ -165,10 +179,12 @@ void sources_install(NSDictionary *package, void (^done)(NSString *error)) {
         if (![file isKindOfClass:NSDictionary.class] || !text(file[@"script"]).length) { finish(T(@"The package has no script.")); return; }
         if (text(file[@"id"]) && ![text(file[@"id"]) isEqualToString:identifier]) { finish(T(@"The package file is for another tweak.")); return; }
         NSMutableDictionary *m = [package mutableCopy]; [m addEntriesFromDictionary:file]; m[@"id"] = identifier; m[@"installed"] = @(NSDate.date.timeIntervalSince1970);
+        NSDictionary *have = sources_installed_package(identifier); BOOL old = tweak_script_is_loaded(identifier) && ![text(have[@"version"]) isEqualToString:text(m[@"version"])];
         // the icon stays with the package, so that it shows without its source
         NSData *json = [NSJSONSerialization dataWithJSONObject:m options:0 error:nil];
         if (!json || ![json writeToFile:installed_path(identifier) atomically:YES]) { finish(T(@"The package could not be saved.")); return; }
-        rl_tweak_set(identifier, YES); rl_log(@"[SOURCES] installed %@ %@", identifier, m[@"version"]);
+        rl_tweak_set(identifier, YES); rl_log(@"[SOURCES] installed %@ %@%@", identifier, m[@"version"], old ? @" (the old version runs until jinsb is closed)" : @"");
+        if (old) { NSMutableOrderedSet *w = waiting(); @synchronized (w) { [w addObject:identifier]; } }
         if (g_rl_ready) dispatch_async(rl_tweak_queue(), ^{ if (!tweak_script_is_running(identifier)) tweak_script_set_active(identifier, YES); });
         finish(nil);
     };
@@ -187,6 +203,7 @@ void sources_uninstall(NSString *identifier) {
     if (!valid_id(identifier)) return;
     tweak_script_set_active(identifier, NO);
     [NSFileManager.defaultManager removeItemAtPath:installed_path(identifier) error:nil];
+    NSMutableOrderedSet *w = waiting(); @synchronized (w) { [w removeObject:identifier]; }
     rl_log(@"[SOURCES] removed %@", identifier); changed();
 }
 

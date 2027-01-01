@@ -14,7 +14,9 @@ To try a script before publishing it, launch the app with the arguments `inject 
 
 ## tweak.js
 
-A tweak is JavaScript. It runs in the app and works on SpringBoard's objects.
+A tweak is JavaScript. It runs in SpringBoard and works on its objects: jinsb starts it there, and it goes on when jinsb is
+closed, until the next respring. (With "Stay without jinsb" switched off in the settings, or where that does not work,
+jinsb runs it itself and passes every call on. A script need not care which of the two it is.)
 
 | | |
 |---|---|
@@ -24,8 +26,11 @@ A tweak is JavaScript. It runs in the app and works on SpringBoard's objects.
 | `hook("Name", "selector:", (self, orig, ...args) => {})` | replaces a method; `"+Name"` for a class method. Return a value if the method has one |
 | `after(seconds, fn)`, `every(seconds, fn)` | timers; `every` returns a function that stops it |
 | `pref("key")`, `onPrefs(fn)` | the settings of `package.json`, and a call when one changes |
+| `setPref("key", value)` | changes a setting, as if the user had done it (`onPrefs` is called too) |
 | `onSwitch(on => {})` | the tweak was switched on or off in the app: put back what you changed, or apply it again |
-| `whenGone(obj, "setHidden:", 0)` | a message SpringBoard sends by itself if the app goes away (whole-number argument) |
+| `whenGone(obj, "setHidden:", 0)` | a message SpringBoard sends by itself if the app goes away (whole-number argument). It matters only while jinsb runs the script: a script that lives in SpringBoard stays |
+| `traffic()` | `[received, sent]`: the bytes over Wi-Fi, mobile data and cable since the start of the device |
+| `post("name")` | a Darwin notification (`notify_post`) |
 | `log(...)` | a line in the app's log |
 | `device` | `{ model, system, width, height, scale, duo }` |
 
@@ -33,8 +38,9 @@ Values: strings, numbers, booleans, arrays and dictionaries are copied in both d
 in SpringBoard and you hold a reference. A struct is a flat array of its numbers: a `CGRect` is
 `[x, y, width, height]`, a `CGPoint` `[x, y]`, `UIEdgeInsets` `[top, left, bottom, right]`.
 
-Limits: a hook runs when SpringBoard calls the method on its main thread, and it costs about a millisecond, so
-do not hook methods that run thousands of times a second. Blocks cannot be passed to SpringBoard from a script.
+Limits: a hook runs when SpringBoard calls the method on its main thread, and it costs up to a millisecond, so
+do not hook methods that run thousands of times a second. An exception that a message raises can be caught with
+`try`/`catch` only where the script lives in SpringBoard; everywhere else it ends SpringBoard. Blocks cannot be passed to SpringBoard from a script.
 A method can take at most 8 whole-number and 8 floating-point arguments. With the tweak switched off its hooks
 stay but only pass the call on.
 

@@ -74,9 +74,12 @@ static UIImage *app_icon(NSString *bundle, void (^later)(UIImage *)) {
 - (void)reload {
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
         NSArray<TargetApp *> *all = app_list(); NSMutableArray *with = [NSMutableArray array], *others = [NSMutableArray array]; NSMutableSet *seen = [NSMutableSet set];
+        NSUserDefaults *d = NSUserDefaults.standardUserDefaults; NSMutableDictionary *names = [([d dictionaryForKey:@"appNames"] ?: @{}) mutableCopy], *before = [names copy];      // the names of apps with tweaks, for the time before Inject
+        for (TargetApp *a in all) if (a.name.length && app_tweaks(a.bundle).count) names[a.bundle] = a.name;
+        if (![names isEqual:before]) [d setObject:names forKey:@"appNames"];
         for (TargetApp *a in all) { [seen addObject:a.bundle]; [app_tweaks(a.bundle).count ? with : others addObject:a]; }
         for (NSDictionary *p in sources_installed()) { NSString *b = p[@"app"]; if (![b isKindOfClass:NSString.class] || [seen containsObject:b]) continue; [seen addObject:b];       // before Inject the list of apps is empty
-            TargetApp *a = [TargetApp new]; a.bundle = b; a.name = b; [with addObject:a]; }
+            TargetApp *a = [TargetApp new]; a.bundle = b; a.name = names[b] ?: b; [with addObject:a]; }
         dispatch_async(dispatch_get_main_queue(), ^{ self->_with = with; self->_others = others; [self.tableView reloadData]; }); });
 }
 - (NSInteger)numberOfSectionsInTableView:(UITableView *)tv { return 2; }

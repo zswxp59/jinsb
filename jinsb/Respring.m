@@ -5,6 +5,7 @@
 // adapted from Nouvborne/Ketamine (GPL-3.0). Original WebKit technique: neonmodder123; Swift implementation: skadz108;
 // NeoSpring project: https://github.com/rooootdev/neospring. The page itself is respring.html (unchanged).
 #import <UIKit/UIKit.h>
+#import "Prefs.h"
 #import <WebKit/WebKit.h>
 #import <QuartzCore/QuartzCore.h>
 
@@ -28,8 +29,8 @@
     [self.view addSubview:self.web];
 
     self.label = [UILabel new]; self.label.numberOfLines = 0; self.label.textAlignment = NSTextAlignmentCenter; self.label.textColor = UIColor.whiteColor;
-    self.label.text = @"Refreshing SpringBoard…\nThe device may briefly return to the Lock Screen.";
-    UIButton *cancel = [UIButton buttonWithType:UIButtonTypeSystem]; [cancel setTitle:@"Cancel" forState:UIControlStateNormal]; cancel.tintColor = UIColor.whiteColor;
+    self.label.text = T(@"Refreshing SpringBoard…\nThe device may briefly return to the Lock Screen.");
+    UIButton *cancel = [UIButton buttonWithType:UIButtonTypeSystem]; [cancel setTitle:T(@"Cancel") forState:UIControlStateNormal]; cancel.tintColor = UIColor.whiteColor;
     [cancel addTarget:self action:@selector(cancel) forControlEvents:UIControlEventTouchUpInside];
     UIStackView *st = [[UIStackView alloc] initWithArrangedSubviews:@[self.label, cancel]]; st.axis = UILayoutConstraintAxisVertical; st.spacing = 18;
     st.translatesAutoresizingMaskIntoConstraints = NO; [self.view addSubview:st];
@@ -37,7 +38,7 @@
         [st.widthAnchor constraintLessThanOrEqualToAnchor:self.view.widthAnchor constant:-64]]];
 
     NSString *html = [NSString stringWithContentsOfURL:[NSBundle.mainBundle URLForResource:@"respring" withExtension:@"html"] encoding:NSUTF8StringEncoding error:nil];
-    if (!html) { self.label.text = @"respring.html is missing from the app bundle."; return; }
+    if (!html) { self.label.text = T(@"respring.html is missing from the app bundle."); return; }
     [self run:html attempt:1];
 }
 // No SpringBoard restart within 20 s: once more from the start (an iPhone 11 needed two or three tries), then give up.
@@ -47,7 +48,7 @@
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(20 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
         if (!ws || ws.stopped) return;
         if (n < 2) { [ws run:html attempt:n + 1]; return; }
-        [ws stop]; ws.label.text = @"Respring did not finish.\nPlease try again.";
+        [ws stop]; ws.label.text = T(@"Respring did not finish.\nPlease try again.");
     });
 }
 - (void)viewDidLayoutSubviews { [super viewDidLayoutSubviews]; [self startIfReady]; }
@@ -59,12 +60,12 @@
     dispatch_async(dispatch_get_main_queue(), ^{
         if (self.stopped || !self.web.window) return;
         [self.web setNeedsLayout]; [self.web layoutIfNeeded]; [CATransaction flush];
-        [self.web evaluateJavaScript:@"window.startNeoSpring()" completionHandler:^(id r, NSError *e) { if (e && !self.stopped) self.label.text = @"Respring could not start."; }];
+        [self.web evaluateJavaScript:@"window.startNeoSpring()" completionHandler:^(id r, NSError *e) { if (e && !self.stopped) self.label.text = T(@"Respring could not start."); }];
     });
 }
 - (void)stop { if (self.stopped) return; self.stopped = YES; [self.web evaluateJavaScript:@"window.stopNeoSpring && window.stopNeoSpring()" completionHandler:nil]; [self.web loadHTMLString:@"" baseURL:nil]; }
 - (void)cancel { [self stop]; [self dismissViewControllerAnimated:YES completion:nil]; }
-- (void)webViewWebContentProcessDidTerminate:(WKWebView *)webView { if (!self.stopped) self.label.text = @"The web content process ended before SpringBoard restarted."; }
+- (void)webViewWebContentProcessDidTerminate:(WKWebView *)webView { if (!self.stopped) self.label.text = T(@"The web content process ended before SpringBoard restarted."); }
 @end
 
 void respring_present(UIViewController *host) {

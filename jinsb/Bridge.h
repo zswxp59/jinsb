@@ -71,6 +71,7 @@ NSArray<NSString *> *rl_tweak_names(void);               // the tweaks compiled 
 int      rl_device_is_duo(void);                         // the two-display iPhone
 BOOL     rl_device_fits(NSString *only);                 // nil, "duo" or "bar"
 BOOL     rl_tweak_fits(NSString *name);                  // a compiled tweak that is for this device
+void     rl_tweak_switched(NSString *name, BOOL on);     // the switch of a compiled tweak: one that lives in SpringBoard follows at once (on the tweak queue)
 BOOL     rl_tweak_on(NSString *name);                    // its constructors run at the next start of the bridge
 void     rl_tweak_set(NSString *name, BOOL on);
 
@@ -107,10 +108,13 @@ int  rl_block_unuse(uint64_t remote);        // 1 if remote is such a block (the
 id   rl_block_local(uint64_t remote);        // the local block behind an exported one, else nil
 id   rl_block_import(uint64_t remote_block, int owned);   // a local block that calls a block of the target
 void rl_deadman_message(uint64_t target, const char *selector, uint64_t arg);   // sent by SpringBoard itself when this app is gone
+int  rl_gone_message(uint32_t pause_us, uint64_t target, const char *selector, uint64_t arg0, uint64_t arg1);   // the same, but never while this app still runs; 0 = planted
+void rl_gone_clear(void);                    // takes those messages back
 
 // ---- helpers for the app ----
 extern int g_rl_keepalive;                 // 1 while SpringBoard holds that assertion
 int  rl_keepalive(void);                     // SpringBoard keeps this app running in the background; 0 = assertion held
+id   rl_protect(int pid, int band);          // SpringBoard keeps iOS from ending that process when memory runs short, for as long as the result lives
 int  rl_app_icon(NSString *bundle, NSString *path);     // SpringBoard writes the icon of an app as PNG; 0 = written (not in app engines)
 int  rl_screenshot(NSString *path);          // SpringBoard writes a PNG of the screen to that path; 0 = written
 int  rl_screenshot_display(NSString *display_name, int width, int height, NSString *path);   // one display (by CADisplay name), size in pixels

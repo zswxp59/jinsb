@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
-# make_app_engine.py      writes jinsb/AppEngine/: the engine (Pump, Inject, Bridge, Hook, TweakRT, Script) compiled once
+# make_app_engine.py      writes jinsb/AppEngine/: the engine (Pump, Inject, Bridge, Hook, TweakRT, Script, Resident) compiled once
 # more for every app that can be entered during one run, each copy with its own symbol names and its own state.
 # Run it again after adding a global function, variable or class to one of those files.
 import os, re
 here = os.path.dirname(os.path.abspath(__file__)); src = os.path.join(here, '..', 'jinsb'); out = os.path.join(src, 'AppEngine')
-FILES = ['Pump', 'Inject', 'Bridge', 'Hook', 'TweakRT', 'Script']; SLOTS = 3
+FILES = ['Pump', 'Inject', 'Bridge', 'Hook', 'TweakRT', 'Script', 'Resident']; SLOTS = 3
 text = ''.join(open(os.path.join(src, f + e), encoding='utf-8').read() for f in FILES for e in ('.m', '.h') if os.path.isfile(os.path.join(src, f + e)))
 text += open(os.path.join(src, 'RLTweak.h'), encoding='utf-8').read()
 words = set(re.findall(r'\b(?:rl_|g_rl_|g_inj_|g_pump|g_slow_to_|g_local_handoff|g_test_abort_next|pump_|inj_|inject_|script_|rc_signer)\w*', text))

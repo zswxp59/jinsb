@@ -81,6 +81,7 @@ typedef struct SBRootFolderViewMetrics {
 @property (nonatomic, strong) NSString *location;
 - (void)_updateIconImageViewAnimated:(BOOL)arg1;
 - (void)_updateLabelArea;
+- (void)_updateLabel;
 - (BOOL)isFolderIcon;
 - (CGFloat)iconImageCornerRadius;
 - (void)_atriaUpdateIconContentScale;
@@ -107,6 +108,7 @@ typedef struct SBRootFolderViewMetrics {
 @property (nonatomic, readwrite, assign) NSUInteger numberOfLandscapeRows;
 @property (nonatomic, readwrite, assign) UIEdgeInsets portraitLayoutInsets;
 @property (nonatomic, readwrite, assign) UIEdgeInsets landscapeLayoutInsets;
+@property (nonatomic, readwrite, assign) BOOL showsLabels;      // iOS 17+
 @end
 
 @interface SBIconListFlowExtendedLayout : NSObject
@@ -138,6 +140,8 @@ typedef struct SBRootFolderViewMetrics {
 @property (nonatomic, assign) BOOL _atriaNeedsLayout;
 - (void)_atriaBeginEditing;
 - (void)_atriaUpdateLayoutCache;
+- (void)_atriaApplyLabels:(NSString *)location;
+- (void)_atriaRefreshLabels;
 
 - (NSArray<SBIconView *> *)icons;
 - (SBIconListViewLayoutMetrics *)layoutMetrics;
@@ -283,6 +287,7 @@ typedef struct SBRootFolderViewMetrics {
 + (instancetype)sharedInstance;
 + (UIInterfaceOrientation)currentDeviceOrientation;
 + (BOOL)usesNativeLayout;
++ (BOOL)usesNativeLabels;        // jinsb build: icon names are switched by the layout, not by a hook per icon
 // Hooks that only do something when a setting is not at its default are installed when that setting is (jinsb
 // build: every hooked call is a round trip to another process). A hook file registers a function that installs what
 // is wanted now; it is called again whenever a setting changes.

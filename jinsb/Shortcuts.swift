@@ -19,6 +19,54 @@ struct InjectIntent: AppIntent {
     }
 }
 
+// "Change Tweak Setting": the switches of the tweaks that are on. The value is the one of the Tweaks tab, so a running tweak is
+// told at once, and one that does not run yet reads it at the next Inject.
+struct TweakSwitch: AppEntity {
+    let tweak: String
+    let name: String
+    let key: String
+    let title: String
+    var id: String { tweak + "/" + key }
+    static let typeDisplayRepresentation: TypeDisplayRepresentation = "Tweak Setting"
+    var displayRepresentation: DisplayRepresentation { DisplayRepresentation(title: "\(title)", subtitle: "\(name)") }
+    static let defaultQuery = TweakSwitchQuery()
+}
+
+struct TweakSwitchQuery: EntityStringQuery {
+    private func all() -> [TweakSwitch] {
+        prefs_switches().map { TweakSwitch(tweak: $0["tweak"] ?? "", name: $0["name"] ?? "", key: $0["key"] ?? "", title: $0["title"] ?? "") }
+    }
+    @MainActor func entities(for ids: [String]) async throws -> [TweakSwitch] { all().filter { ids.contains($0.id) } }
+    @MainActor func suggestedEntities() async throws -> [TweakSwitch] { all() }
+    @MainActor func entities(matching text: String) async throws -> [TweakSwitch] {
+        all().filter { $0.title.localizedCaseInsensitiveContains(text) || $0.name.localizedCaseInsensitiveContains(text) }
+    }
+}
+
+enum SwitchChange: String, AppEnum {
+    case toggle, on, off
+    static let typeDisplayRepresentation: TypeDisplayRepresentation = "Change"
+    static let caseDisplayRepresentations: [SwitchChange: DisplayRepresentation] = [.toggle: "Toggle", .on: "Turn On", .off: "Turn Off"]
+}
+
+struct ChangeSettingIntent: AppIntent {
+    static let title: LocalizedStringResource = "Change Tweak Setting"
+    static let description = IntentDescription("Turns a switch of a tweak on or off without opening jinsb.")
+    static let openAppWhenRun = false
+
+    @Parameter(title: "Setting") var setting: TweakSwitch
+    @Parameter(title: "Change", default: .toggle) var change: SwitchChange
+    static var parameterSummary: some ParameterSummary { Summary("\(\.$change) \(\.$setting)") }
+
+    @MainActor func perform() async throws -> some IntentResult & ReturnsValue<Bool> {
+        prefs_keep_copy()
+        let now = (prefs_get(setting.tweak, setting.key) as? NSNumber)?.boolValue ?? false
+        let on = change == .toggle ? !now : change == .on
+        if on != now { prefs_set(setting.tweak, setting.key, NSNumber(value: on)) }
+        return .result(value: on)
+    }
+}
+
 struct JinsbShortcuts: AppShortcutsProvider {
     static var appShortcuts: [AppShortcut] {
         AppShortcut(intent: InjectIntent(), phrases: ["Inject with \(.applicationName)"], shortTitle: "Inject", systemImageName: "syringe")

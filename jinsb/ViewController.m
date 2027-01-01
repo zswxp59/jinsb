@@ -3,7 +3,11 @@
 #include <stdatomic.h>
 #include <sys/mount.h>
 #import "ViewController.h"
+#import "Inject.h"
+#import "KeepRunning.h"
+#import "Resident.h"
 #import "Prefs.h"
+#import "Sources.h"
 
 #import "Kernel.h"
 extern int inject_bootstrap(void);  // Inject.m
@@ -16,6 +20,7 @@ static void inject_hook(void) { int r = inject_bootstrap(); app_log(r == 2 ? "[I
 
 #include <pthread.h>
 #include <sys/stat.h>
+#include <sys/sysctl.h>
 #define LOG_MAX 4000000
 NSString *const AppLogDidChange = @"AppLogDidChange";
 static NSMutableString *gLog; static FILE *gLogFile;
@@ -71,20 +76,43 @@ static NSString *const kReturnHome = @"returnToHomeScreen";
 static NSString *const kUnsettled = @"injectUnsettled";
 static BOOL pref_on(NSString *key) { return [NSUserDefaults.standardUserDefaults boolForKey:key]; }
 static void set_pref(NSString *key, BOOL on) { [NSUserDefaults.standardUserDefaults setBool:on forKey:key]; CFPreferencesAppSynchronize(kCFPreferencesCurrentApplication); }
+static void settled(void) { set_pref(kUnsettled, NO); keep_settled(); }
+static BOOL g_unasked;       // the injection that begins now was started by KeepRunning.m
 
+// What a report needs and people forget to say: the device, its iOS build, the tweaks from sources with their versions.
+static void log_device(void) {
+    char model[32] = {0}, build[32] = {0}; size_t n = sizeof model - 1; sysctlbyname("hw.machine", model, &n, NULL, 0); n = sizeof build - 1; sysctlbyname("kern.osversion", build, &n, NULL, 0);
+    NSMutableArray *a = [NSMutableArray array]; for (NSDictionary *p in sources_installed()) [a addObject:[NSString stringWithFormat:@"%@ %@%@", p[@"id"], p[@"version"] ?: @"?", rl_tweak_on(p[@"id"]) ? @"" : @" (off)"]];
+    rl_log(@"[INFO] %s, iOS %@ (%s)", model, UIDevice.currentDevice.systemVersion, build);
+    rl_log(@"[INFO] from sources: %@", a.count ? [a componentsJoinedByString:@", "] : @"none");
+}
+
+@interface MainViewController () <UITextViewDelegate>
+@property (nonatomic, assign) BOOL reading;         // the user has scrolled up in the log: it stays where it is
+@end
 @interface JinsbSettingsViewController : UITableViewController
 @end
 @implementation JinsbSettingsViewController
 - (instancetype)init { return [super initWithStyle:UITableViewStyleInsetGrouped]; }
-- (void)viewDidLoad { [super viewDidLoad]; self.title = T(@"Settings"); }
-- (NSInteger)numberOfSectionsInTableView:(UITableView *)tv { return 1; }
-- (NSInteger)tableView:(UITableView *)tv numberOfRowsInSection:(NSInteger)s { return 2; }
-- (NSString *)tableView:(UITableView *)tv titleForFooterInSection:(NSInteger)s { return T(@"If SpringBoard crashes during an injection or within a minute after it, jinsb waits for you to tap Inject.\n\nThe Shortcuts app has the action \"Inject\": it starts the tweaks without opening jinsb."); }
+- (void)viewDidLoad { [super viewDidLoad]; self.title = T(@"Settings");
+    [NSNotificationCenter.defaultCenter addObserver:self.tableView selector:@selector(reloadData) name:UIApplicationBackgroundRefreshStatusDidChangeNotification object:nil]; }
+- (NSInteger)numberOfSectionsInTableView:(UITableView *)tv { return 3; }
+- (NSInteger)tableView:(UITableView *)tv numberOfRowsInSection:(NSInteger)s { return s == 2 ? 1 : s ? 3 : 2; }
+- (NSString *)tableView:(UITableView *)tv titleForHeaderInSection:(NSInteger)s { return s == 2 ? T(@"Tweaks from sources") : s ? T(@"Keep running") : nil; }
+- (NSString *)tableView:(UITableView *)tv titleForFooterInSection:(NSInteger)s {
+    if (s == 2) return T(@"These tweaks are scripts. Once started they live in SpringBoard, or in the app they are for, and go on when jinsb is closed. They end with a respring, a restart, or the end of that app. Some of the tweaks that are part of jinsb do the same, the others still need it. A change here counts from the next time the tweaks are started.");
+    if (s) return [T(@"Swiping jinsb away in the app switcher only removes its card: it goes on in the background. When it ends all the same, or after a respring, it comes back and starts the tweaks. That takes about half a minute, sometimes a few minutes. Every start can fail or restart the iPhone, as with Inject; after a crash right after one, or several starts without a quiet hour in between, jinsb waits for you. \"Respring\" in jinsb turns the tweaks off until the next Inject.\n\nThe tweaks of an app run until that app ends. An app that cannot be swiped away keeps them.")
+        stringByAppendingString:keep_can_wake() ? @"" : [@"\n\n" stringByAppendingString:T(@"Background App Refresh is off for jinsb or for all apps: iOS does not start jinsb again after a respring. Turn it on in Settings > General > Background App Refresh.")]];
+    return T(@"If SpringBoard crashes during an injection or within a minute after it, jinsb waits for you to tap Inject.\n\nThe Shortcuts app has the action \"Inject\": it starts the tweaks without opening jinsb."); }
 - (UITableViewCell *)tableView:(UITableView *)tv cellForRowAtIndexPath:(NSIndexPath *)ip {
-    UITableViewCell *cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:nil];
-    NSString *key = ip.row == 0 ? kInjectOnLaunch : kReturnHome; cell.textLabel.text = ip.row == 0 ? T(@"Inject on launch") : T(@"Return to Home Screen");
-    cell.selectionStyle = UITableViewCellSelectionStyleNone; UISwitch *sw = [UISwitch new]; sw.on = pref_on(key); sw.accessibilityLabel = cell.textLabel.text;
-    [sw addAction:[UIAction actionWithHandler:^(UIAction *a) { set_pref(key, ((UISwitch *)a.sender).on); }] forControlEvents:UIControlEventValueChanged]; cell.accessoryView = sw; return cell;
+    UITableViewCell *cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:nil]; cell.textLabel.numberOfLines = 0;
+    NSString *key = @[@[kInjectOnLaunch, kReturnHome], @[kKeepRunning, kKeepAfterRestart, kKeepApps], @[kResident]][ip.section][ip.row];
+    cell.textLabel.text = @[@[T(@"Inject on launch"), T(@"Return to Home Screen")], @[T(@"Keep the tweaks running"), T(@"Also after a restart of the iPhone"), T(@"Apps with tweaks cannot be swiped away")], @[T(@"Stay without jinsb")]][ip.section][ip.row];
+    cell.selectionStyle = UITableViewCellSelectionStyleNone; UISwitch *sw = [UISwitch new]; sw.on = ip.section == 2 ? rl_resident_wanted() : pref_on(key); sw.accessibilityLabel = cell.textLabel.text;
+    [sw addAction:[UIAction actionWithHandler:^(UIAction *a) { BOOL on = ((UISwitch *)a.sender).on; if (ip.section != 1) { set_pref(key, on); return; }
+        keep_set(key, on); if (!ip.row) [tv reloadRowsAtIndexPaths:@[[NSIndexPath indexPathForRow:1 inSection:1]] withRowAnimation:UITableViewRowAnimationNone]; }] forControlEvents:UIControlEventValueChanged]; cell.accessoryView = sw;
+    if ([key isEqualToString:kKeepAfterRestart]) sw.enabled = keep_is_on(kKeepRunning);      // (it adds to the first one)
+    return cell;
 }
 @end
 
@@ -95,7 +123,7 @@ static void set_pref(NSString *key, BOOL on) { [NSUserDefaults.standardUserDefau
 - (void)viewDidLoad {
     [super viewDidLoad]; self.title = @"jinsb"; self.view.backgroundColor = UIColor.systemBackgroundColor;
     _tv = [[UITextView alloc] initWithFrame:self.view.bounds]; _tv.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
-    _tv.editable = NO; _tv.font = [UIFont monospacedSystemFontOfSize:10 weight:UIFontWeightRegular]; [self.view addSubview:_tv];
+    _tv.editable = NO; _tv.delegate = self; _tv.font = [UIFont monospacedSystemFontOfSize:10 weight:UIFontWeightRegular]; [self.view addSubview:_tv];
     self.navigationItem.leftBarButtonItem = [[UIBarButtonItem alloc] initWithImage:[UIImage systemImageNamed:@"gearshape"] style:UIBarButtonItemStylePlain target:self action:@selector(openSettings)];
     self.navigationItem.leftBarButtonItem.accessibilityLabel = T(@"Settings");
     self.navigationItem.rightBarButtonItems = @[
@@ -103,6 +131,7 @@ static void set_pref(NSString *key, BOOL on) { [NSUserDefaults.standardUserDefau
         [[UIBarButtonItem alloc] initWithTitle:T(@"Respring") style:UIBarButtonItemStylePlain target:self action:@selector(respring)],
         [[UIBarButtonItem alloc] initWithImage:[UIImage systemImageNamed:@"square.and.arrow.up"] style:UIBarButtonItemStylePlain target:self action:@selector(shareLog:)],
         [[UIBarButtonItem alloc] initWithImage:[UIImage systemImageNamed:@"trash"] style:UIBarButtonItemStylePlain target:self action:@selector(clean)] ];
+    self.navigationItem.rightBarButtonItems[2].accessibilityLabel = T(@"Share the log"); self.navigationItem.rightBarButtonItems[3].accessibilityLabel = T(@"Clean up");
     [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(refresh) name:AppLogDidChange object:nil];
     // A suspended app cannot answer hooks and SpringBoard's main thread would hang in the next hooked call: without a
     // keep-alive assertion the hooks leave when the app goes to the background and come back with it.
@@ -113,6 +142,7 @@ static void set_pref(NSString *key, BOOL on) { [NSUserDefaults.standardUserDefau
     NSArray *args = NSProcessInfo.processInfo.arguments;
     { extern const void *_dyld_get_shared_cache_range(size_t *length); size_t len = 0; const void *b = _dyld_get_shared_cache_range(&len);
       rl_log(@"[INJ] jinsb %@, this app's shared cache: 0x%llx (slide 0x%llx, %zu MB)", [NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleShortVersionString"], (uint64_t)b, (uint64_t)b - 0x180000000ull, len >> 20); }
+    log_device();
     { extern int g_local_handoff; g_local_handoff = [args containsObject:@"handoff"]; }
     { extern int g_pump_loop; g_pump_loop = [args containsObject:@"pumploop"]; }
     if ([args containsObject:@"local"]) dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{      // loopback: everything inside this app
@@ -128,13 +158,23 @@ static void set_pref(NSString *key, BOOL on) { [NSUserDefaults.standardUserDefau
     BOOL byArgs = [args containsObject:@"inject"] || [args containsObject:@"local"] || [args containsObject:@"ktest"] || [args containsObject:@"respring"];
     if (pref_on(kInjectOnLaunch) && !byArgs) {
         if (pref_on(kUnsettled)) app_log("[INJ] inject on launch skipped: the last run ended during or just after an injection");
-        else dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC), dispatch_get_main_queue(), ^{ [self inject]; });
+        else dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC), dispatch_get_main_queue(), ^{
+            if (UIApplication.sharedApplication.applicationState != UIApplicationStateBackground) { [self inject]; return; }
+            __block id seen = [NSNotificationCenter.defaultCenter addObserverForName:UIApplicationDidBecomeActiveNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *n) {      // started in the background, where KeepRunning.m decides: once the user opens it
+                [NSNotificationCenter.defaultCenter removeObserver:seen]; seen = nil; if (!g_rl_ready && !pref_on(kUnsettled)) [self inject]; }]; });
     }
 }
 - (void)openSettings { [self.navigationController pushViewController:[JinsbSettingsViewController new] animated:YES]; }
-- (void)refresh { NSString *t = app_log_text(); if (t.length > 60000) t = [t substringFromIndex:t.length - 60000]; _tv.text = t; [_tv scrollRangeToVisible:NSMakeRange(_tv.text.length, 0)]; }
+- (void)scrollViewWillBeginDragging:(UIScrollView *)v { self.reading = YES; }
+- (void)scrollViewDidScrollToTop:(UIScrollView *)v { self.reading = YES; }
+- (void)scrollViewDidEndDragging:(UIScrollView *)v willDecelerate:(BOOL)more { if (!more) [self scrollViewDidEndDecelerating:v]; }
+- (void)scrollViewDidEndDecelerating:(UIScrollView *)v {        // back at the end: new lines show again
+    if (v.contentOffset.y + v.bounds.size.height - v.adjustedContentInset.bottom < v.contentSize.height - 30) return; self.reading = NO; [self refresh]; }
+- (void)viewDidDisappear:(BOOL)animated { [super viewDidDisappear:animated]; self.reading = NO; [self refresh]; }
+- (void)refresh { if (self.reading) return; NSString *t = app_log_text(); if (t.length > 60000) t = [t substringFromIndex:t.length - 60000]; _tv.text = t; [_tv scrollRangeToVisible:NSMakeRange(_tv.text.length, 0)]; }
 // (the respring can take the app down before the system has written a setting changed a moment ago)
-- (void)respring { set_pref(kUnsettled, NO); respring_present(self); }
+- (void)respring { settled(); keep_stopping(); respring_present(self); }
+- (void)viewDidAppear:(BOOL)animated { [super viewDidAppear:animated]; keep_still_here(); }
 - (void)alert:(NSString *)title text:(NSString *)text action:(UIAlertAction *)action {
     UIAlertController *a = [UIAlertController alertControllerWithTitle:title message:text preferredStyle:UIAlertControllerStyleAlert];
     if (action) [a addAction:action]; [a addAction:[UIAlertAction actionWithTitle:action ? T(@"Cancel") : T(@"OK") style:UIAlertActionStyleCancel handler:nil]]; [self presentViewController:a animated:YES completion:nil];
@@ -153,19 +193,23 @@ static void set_pref(NSString *key, BOOL on) { [NSUserDefaults.standardUserDefau
 - (void)inject {
     // A second injection into a SpringBoard whose main thread already waits on this app's hooks borrows that very
     // thread again and stops it for good: the phone freezes. Once per run of the app is all it takes.
+    if (g_rl_ready && !inj_target_alive()) { [self alert:T(@"Inject") text:T(@"SpringBoard has restarted, so the tweaks have stopped. Close this app, open it again and tap Inject.") action:nil]; return; }
     if (g_rl_ready) {
         UIAlertController *a = [UIAlertController alertControllerWithTitle:T(@"Already injected") message:T(@"The tweaks are running. To start other tweaks, close this app, open it again and tap Inject.") preferredStyle:UIAlertControllerStyleAlert];
-        [a addAction:[UIAlertAction actionWithTitle:T(@"OK") style:UIAlertActionStyleCancel handler:nil]]; [self presentViewController:a animated:YES completion:nil]; return;
+        if (keep_is_on(kKeepRunning) && !g_inj_local) {       // jinsb's card cannot be swiped away then: it ends and comes back by itself
+            a.message = T(@"The tweaks are running. To start other tweaks, jinsb has to start again: it closes, and the tweaks are back after about half a minute.");
+            [a addAction:[UIAlertAction actionWithTitle:T(@"Start again") style:UIAlertActionStyleDefault handler:^(UIAlertAction *x) { NSString *wait = keep_restart(); if (wait) [self alert:T(@"Start again") text:wait action:nil]; }]]; }
+        [a addAction:[UIAlertAction actionWithTitle:keep_is_on(kKeepRunning) ? T(@"Cancel") : T(@"OK") style:UIAlertActionStyleCancel handler:nil]]; [self presentViewController:a animated:YES completion:nil]; return;
     }
-    if (_busy) return; _busy = YES; set_pref(kUnsettled, YES); UIApplication.sharedApplication.idleTimerDisabled = YES;      // (the display stays on while it injects)
+    if (_busy) return; _busy = YES; set_pref(kUnsettled, YES); keep_injecting(!g_unasked); g_unasked = NO; UIApplication.sharedApplication.idleTimerDisabled = YES;      // (the display stays on while it injects)
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
         kernel_run(inject_hook);
         { extern int g_inj_armed, inject_target_phase2(void); if (g_inj_armed) inject_target_phase2(); }       // target mode (an ordinary app), see Inject.m
         // hooks go in only after the kernel session has been closed
         NSArray *args = NSProcessInfo.processInfo.arguments;
         if (g_inj_ready && !rl_start()) {
-            rl_keepalive(); if ([args containsObject:@"selftest"]) rl_selftest(); app_log("=== ready ===");
-            rl_log(@"%@", T(@"Keep this app open in the background: closing it or a respring removes the tweaks."));
+            rl_keepalive(); keep_injected(); if ([args containsObject:@"selftest"]) rl_selftest(); app_log("=== ready ===");
+            rl_log(@"%@", keep_is_on(kKeepRunning) ? T(@"jinsb keeps the tweaks running, see Settings.") : rl_resident_wanted() ? T(@"Keep this app open in the background: closing it removes the tweaks that run in jinsb, and a respring removes all of them.") : T(@"Keep this app open in the background: closing it or a respring removes the tweaks."));
             if ([args containsObject:@"home"]) dispatch_async(dispatch_get_main_queue(), ^{ [UIApplication.sharedApplication performSelector:NSSelectorFromString(@"suspend")]; });
             if ([args containsObject:@"cmd"]) { extern void rl_cmd_loop(void); static dispatch_once_t once; dispatch_once(&once, ^{ dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{ rl_cmd_loop(); }); }); }      // development: commands from the Mac (Cmd.m)
             if ([args containsObject:@"mwpress"]) @autoreleasepool { @try {        // test aid: the long-press action MilkyWay attaches to the app switcher's cards, sent to every card as the gesture would send it
@@ -202,8 +246,8 @@ static void set_pref(NSString *key, BOOL on) { [NSUserDefaults.standardUserDefau
         } else app_log("=== done ===");
         dispatch_async(dispatch_get_main_queue(), ^{ self->_busy = NO; UIApplication.sharedApplication.idleTimerDisabled = g_rl_ready && !g_rl_keepalive;
             void (^done)(void) = self->_done; self->_done = nil; if (done) done();
-            if (!g_rl_ready) { set_pref(kUnsettled, NO); return; }       // nothing is holding SpringBoard, so there is nothing to walk back into
-            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 60 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{ set_pref(kUnsettled, NO); });       // past this, a relaunch is an ordinary one
+            if (!g_rl_ready) { settled(); return; }       // nothing is holding SpringBoard, so there is nothing to walk back into
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 60 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{ if (inj_target_alive()) settled(); });       // past this, a relaunch is an ordinary one - unless SpringBoard did not live to see it
             if (g_rl_keepalive && pref_on(kReturnHome) && UIApplication.sharedApplication.applicationState == UIApplicationStateActive)
                 dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.6 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ [UIApplication.sharedApplication performSelector:NSSelectorFromString(@"suspend")]; });
         });
@@ -213,15 +257,18 @@ static void set_pref(NSString *key, BOOL on) { [NSUserDefaults.standardUserDefau
 
 extern double g_inj_latest;       // Inject.m
 // The action of the Shortcuts app (Shortcuts.swift): iOS has started the app in the background, without a window.
-void inject_in_background(void (^done)(NSString *why)) {
+void inject_in_background_until(double latest, void (^done)(NSString *why));
+void inject_in_background(void (^done)(NSString *why)) { inject_in_background_until(0, done); }
+BOOL inject_is_busy(void) { return MainViewController.shared.busy; }
+void inject_in_background_until(double latest, void (^done)(NSString *why)) {      // latest: see g_inj_latest; 0 = a shortcut, 16 s from now
     dispatch_async(dispatch_get_main_queue(), ^{
         prefs_keep_copy(); MainViewController *c = MainViewController.shared; BOOL unsettled = pref_on(kUnsettled);
         if (g_rl_ready) { done(nil); return; }
         if (unsettled && !c.busy) { app_log("[INJ] shortcut: skipped, the last run ended during or just after an injection"); done(T(@"jinsb was closed during an injection or right after it. Open jinsb and tap Inject.")); return; }
         app_log("[INJ] shortcut: injecting in the background");
         UIApplication *app = UIApplication.sharedApplication; __block UIBackgroundTaskIdentifier task = [app beginBackgroundTaskWithName:@"inject" expirationHandler:^{ app_log("[INJ] shortcut: iOS ends the background time"); [app endBackgroundTask:task]; task = UIBackgroundTaskInvalid; }];
-        [c loadViewIfNeeded]; g_inj_latest = CFAbsoluteTimeGetCurrent() + ([NSProcessInfo.processInfo.arguments containsObject:@"late"] ? 1 : 16);
-        [c injectThen:^{
+        [c loadViewIfNeeded]; g_inj_latest = latest ?: CFAbsoluteTimeGetCurrent() + ([NSProcessInfo.processInfo.arguments containsObject:@"late"] ? 1 : 16);
+        g_unasked = latest != 0 && !c.busy; [c injectThen:^{
             g_inj_latest = 0;
             NSString *why = nil;
             if (!g_rl_ready) why = T(@"The injection failed. Open jinsb to see the log.");

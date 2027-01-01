@@ -78,7 +78,7 @@ static void purge_models(void) {
         L(@"[K] %lu models of the session removed in %.1f s", (unsigned long)n, CFAbsoluteTimeGetCurrent() - t0); });
 }
 
-int kernel_run(void (*hook)(void)) {
+static int kernel_session(void (*hook)(void)) {
     // The engine's own log: shown as it comes with the launch argument "klog"; else its last lines are kept and
     // shown when the session fails, so that a report of a failure carries them.
     static NSMutableArray<NSString *> *tail; static dispatch_once_t once; dispatch_once(&once, ^{ tail = [NSMutableArray array]; });
@@ -137,6 +137,8 @@ int kernel_run(void (*hook)(void)) {
     if (task != UIBackgroundTaskInvalid) [app endBackgroundTask:task];
     return rc;
 }
+static _Atomic int g_sessions; int kernel_busy(void) { return g_sessions; }      // (this app must not end now, see above)
+int kernel_run(void (*hook)(void)) { g_sessions++; int r = kernel_session(hook); g_sessions--; return r; }
 
 static void selftest_hook(void) {
     static uint8_t a[0x400], b[0x400]; double t0 = CFAbsoluteTimeGetCurrent();

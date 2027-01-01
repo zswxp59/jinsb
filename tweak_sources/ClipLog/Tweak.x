@@ -1,7 +1,8 @@
 // ClipLog: a history of what was copied, text and images, in a panel over any app. After ClipLog by the same author,
 // where a daemon watches the touches; here a long swipe up that starts on the keyboard is seen by a gesture recognizer in
 // SpringBoard's window for system gestures, which gets the touches over every app. Also: a strip at the side of the
-// screen, or the Action button (RealActionButton). SpringBoard reads the pasteboard without a prompt.
+// screen, or the Action button (RealActionButton). iOS can ask before SpringBoard reads
+// what was copied (#119, #121): with "late" on it is only read when the list opens.
 // The history stays in this app's Library/ClipLog (not shown in the Files app): history.plist and one file per image.
 #import <UIKit/UIKit.h>
 #import <CommonCrypto/CommonDigest.h>
@@ -288,7 +289,7 @@ static void clPlaceStrip(void) {
 %ctor {
     clLoad(); clThumbs = [NSCache new]; clThumbs.countLimit = 60;
     static int t1, t2;
-    notify_register_dispatch("com.apple.pasteboard.notify.changed", &t1, dispatch_get_main_queue(), ^(int t) { clLook(); clLookAgain(clSeen, 0); });       // told of a change: nothing asks all the time
+    notify_register_dispatch("com.apple.pasteboard.notify.changed", &t1, dispatch_get_main_queue(), ^(int t) { if (rl_pref_bool(CL, "late")) return; clLook(); clLookAgain(clSeen, 0); });       // told of a change: nothing asks all the time
     notify_register_dispatch("com.34306.cliplog.toggle", &t2, dispatch_get_main_queue(), ^(int t) { @try { clShow(); } @catch (NSException *e) { NSLog(@"[ClipLog] panel: %@", e); } });
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 2 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{ @try { clSeen = [UIPasteboard generalPasteboard].changeCount; } @catch (NSException *e) {} clPlaceSwipe(); clPlaceStrip(); });
     rl_pref_changed(CL, ^{ clPlaceSwipe(); clPlaceStrip(); });

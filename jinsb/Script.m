@@ -7,9 +7,11 @@
 //    views("SBFooView")                    the views of that class in SpringBoard's windows
 //    after(seconds, fn)   every(seconds, fn)              timers (every returns a function that stops it)
 //    pref("key")   onPrefs(fn)             the tweak's settings (package.json "prefs")
+//    setPref("key", value)                 changes one of them, as if the user had
 //    onSwitch(on => ...)                   the tweak's switch in the Tweaks tab went on or off
 //    whenGone(obj, "setHidden:", 0)        a message SpringBoard sends itself when this app is gone
 //    log(...)                              the app's log
+//    traffic()   post("name")             bytes [received, sent] since the start of the device; a Darwin notification
 //    device                                { model, system, width, height, scale, duo }
 //  Values: objects of SpringBoard are wrapped; strings, numbers, arrays and dictionaries are copied; a struct is a flat
 //  array of its numbers (a CGRect is [x, y, width, height]).
@@ -18,11 +20,16 @@
 #import "Inject.h"
 #import "Prefs.h"
 #import "Sources.h"
+#import "Resident.h"
 #import <UIKit/UIKit.h>
 #import <JavaScriptCore/JavaScriptCore.h>
 extern id rl_object_for_pointer(const void *remote);       // TweakRT.m
 #include <objc/runtime.h>
 #include <sys/utsname.h>
+#include <sys/socket.h>
+#include <net/if.h>
+#include <ifaddrs.h>
+#include <notify.h>
 
 Class rl_object_getClass(id obj);                       // TweakRT.m
 Method rl_class_getInstanceMethod(Class cls, SEL sel);
@@ -195,7 +202,7 @@ static NSString *selector_for(id obj, NSString *name, NSUInteger n) {
     if (inner.count < n - 1) return work;
     return pick(obj, work, inner, 0, n - 1) ?: work;
 }
-static JSValue *send(JSContext *c, JSValue *target, NSString *name, JSValue *args) {
+static JSValue *js_send(JSContext *c, JSValue *target, NSString *name, JSValue *args) {
     id obj = js_to_obj(target); if (!obj) return [JSValue valueWithNullInContext:c];
     NSUInteger given = args.isArray ? [args[@"length"] toUInt32] : 0; name = selector_for(obj, name, given);
     SEL sel = sel_registerName(name.UTF8String); NSMethodSignature *sig = nil;
@@ -313,7 +320,10 @@ static NSString *const kPrelude = @""
 "function every(seconds, fn) { return __after(seconds, fn, true); }"
 "function pref(key) { return __pref(String(key)); }"
 "function onPrefs(fn) { __onPrefs(fn); }"
+"function setPref(key, value) { __setPref(String(key), value); }"
 "function onSwitch(fn) { __onSwitch(fn); }"
+"function traffic() { return __traffic(); }"
+"function post(name) { __post(String(name)); }"
 "function whenGone(obj, sel, arg) { __gone(obj, String(sel), arg || 0); }"
 "function log(...a) { __log(a.map(x => typeof x === 'string' ? x : (x && x.__h ? String(x) : JSON.stringify(x))).join(' ')); }";
 
@@ -354,7 +364,7 @@ static ScriptTweak *make_tweak(NSString *identifier) {
     JSContext *c = [[JSContext alloc] initWithVirtualMachine:gVM]; tw.context = c; c.name = identifier; __weak ScriptTweak *weak = tw;
     c.exceptionHandler = ^(JSContext *cc, JSValue *e) { cc.exception = e; };
     c[@"__log"] = ^(NSString *line) { rl_log(@"[JS %@] %@", identifier, line); };
-    c[@"__send"] = ^JSValue *(JSValue *target, NSString *name, JSValue *args) { return send([JSContext currentContext], target, name, args); };
+    c[@"__send"] = ^JSValue *(JSValue *target, NSString *name, JSValue *args) { return js_send([JSContext currentContext], target, name, args); };
     c[@"__cls"] = ^JSValue *(NSString *name) { JSContext *cc = [JSContext currentContext]; Class k = rl_getClass(name.UTF8String);
         if (!k) return [JSValue valueWithNullInContext:cc];
         RLProxy *p = rl_as_proxy((id)k); if (p && !p.remote) return [JSValue valueWithNullInContext:cc];
@@ -384,10 +394,19 @@ static ScriptTweak *make_tweak(NSString *identifier) {
     c[@"__views"] = ^JSValue *(NSString *name) { JSContext *cc = [JSContext currentContext]; JSValue *a = [JSValue valueWithNewArrayInContext:cc]; NSUInteger i = 0;
         for (id v in rl_find_views(name.UTF8String)) a[i++] = obj_to_js(v, cc); return a; };
     c[@"__pref"] = ^JSValue *(NSString *key) { return obj_to_js(prefs_get(identifier, key), [JSContext currentContext]); };
+    c[@"__setPref"] = ^(NSString *key, JSValue *v) { id value = v.isBoolean ? @(v.toBool) : v.isNumber ? v.toNumber : v.isString ? v.toString : nil; BOOL known = NO;
+        for (NSDictionary *r in prefs_schema(identifier)) known |= [r[@"key"] isEqual:key]; if (value && known) prefs_set(identifier, key, value); else rl_log(@"[JS %@] setPref: %@", identifier, known ? @"a text, a number or true/false is needed" : @"no such setting"); };
     c[@"__onPrefs"] = ^(JSValue *fn) { ScriptTweak *t = weak; if (!t || !fn.isObject) return; [t.keep addObject:fn];
         rl_pref_changed(identifier.UTF8String, ^{ dispatch_async(rl_tweak_queue(), ^{ ScriptTweak *t2 = weak; if (t2.active && g_rl_ready) run_guarded(t2, @"onPrefs", ^{ [fn callWithArguments:@[]]; }); }); }); };
     c[@"__onSwitch"] = ^(JSValue *fn) { ScriptTweak *t = weak; if (t && fn.isObject) [t.switches addObject:fn]; };
     c[@"__gone"] = ^(JSValue *target, NSString *sel, double arg) { id o = js_to_obj(target); if (o) rl_when_app_gone(o, sel_registerName(sel.UTF8String), (NSUInteger)arg); };
+    c[@"__post"] = ^(NSString *name) { notify_post(name.UTF8String); };
+    c[@"__traffic"] = ^NSArray *{       // (what goes through a tunnel or from phone to phone is counted on the link below)
+        double got = 0, sent = 0; struct ifaddrs *list = NULL; if (getifaddrs(&list)) return @[@0, @0];
+        for (struct ifaddrs *i = list; i; i = i->ifa_next) { const char *n = i->ifa_name; if (!n || !i->ifa_addr || i->ifa_addr->sa_family != AF_LINK || !i->ifa_data) continue;
+            if (!strncmp(n, "lo", 2) || !strncmp(n, "utun", 4) || !strncmp(n, "awdl", 4) || !strncmp(n, "llw", 3) || !strncmp(n, "ipsec", 5)) continue;
+            const struct if_data *d = i->ifa_data; got += d->ifi_ibytes; sent += d->ifi_obytes; }
+        freeifaddrs(list); return @[@(got), @(sent)]; };
     c[@"__after"] = ^JSValue *(double seconds, JSValue *fn, BOOL repeat) {
         JSContext *cc = [JSContext currentContext]; ScriptTweak *t = weak; if (!t || !fn.isObject) return [JSValue valueWithUndefinedInContext:cc];
         if (seconds < 0.02) seconds = 0.02;
@@ -410,6 +429,7 @@ static ScriptTweak *make_tweak(NSString *identifier) {
 static BOOL start(NSString *identifier, NSString *script) {
     once(); if (!g_rl_ready || !script.length) return NO;
     @synchronized (gTweaks) { if (gTweaks[identifier]) { gTweaks[identifier].active = YES; return YES; } }
+    if (rl_resident_wanted() && rl_resident_start(identifier, script)) return YES;      // it lives in the target from now on (Resident.m)
     ScriptTweak *tw = make_tweak(identifier); @synchronized (gTweaks) { gTweaks[identifier] = tw; }
     void (^run)(void) = ^{ run_guarded(tw, @"start", ^{ [tw.context evaluateScript:script withSourceURL:[NSURL URLWithString:[NSString stringWithFormat:@"jinsb://%@/tweak.js", identifier]]]; }); };
     if (rl_on_tweak_thread()) run(); else dispatch_sync(rl_tweak_queue(), run);
@@ -427,6 +447,14 @@ static BOOL for_this_target(NSDictionary *p) {
 #endif
 }
 BOOL script_start(NSString *identifier) { NSDictionary *p = sources_installed_package(identifier); return p && for_this_target(p) && rl_device_fits(p[@"only"]) ? start(identifier, p[@"script"]) : NO; }
+void script_adopt(void) {
+    // what an earlier run of this app left in the target goes on, unless it was switched off or removed in the meantime
+    NSMutableArray *on = [NSMutableArray array]; if (rl_resident_wanted()) for (NSDictionary *p in sources_installed()) if (for_this_target(p) && rl_device_fits(p[@"only"]) && rl_tweak_on(p[@"id"])) [on addObject:p[@"id"]];
+#ifndef RL_APP_ENGINE
+    if (rl_resident_wanted()) for (NSString *name in rl_tweak_names()) if (rl_resident_builtin(name) && rl_tweak_on(name)) [on addObject:name];
+#endif
+    rl_resident_adopt(on);
+}
 void script_start_all(void) {
     for (NSDictionary *p in sources_installed()) {
         if (!for_this_target(p)) continue;
@@ -435,7 +463,11 @@ void script_start_all(void) {
     }
 }
 void script_set_active(NSString *identifier, BOOL active) {
-    once(); ScriptTweak *tw; @synchronized (gTweaks) { tw = gTweaks[identifier]; }
+    once(); if (rl_resident_has(identifier)) {
+        if (active && !rl_resident_is_active(identifier)) dispatch_async(rl_tweak_queue(), ^{ @autoreleasepool { if (!script_start(identifier)) rl_resident_set_active(identifier, YES); } });      // (on again: with the script as it is installed now)
+        else rl_resident_set_active(identifier, active);
+        return; }
+    ScriptTweak *tw; @synchronized (gTweaks) { tw = gTweaks[identifier]; }
     if (tw) {
         if (tw.active == active) return;
         tw.active = active; rl_log(@"[JS %@] %@", identifier, active ? @"on" : @"off (its hooks pass the calls on)");
@@ -445,10 +477,12 @@ void script_set_active(NSString *identifier, BOOL active) {
     }
     else if (active) script_start(identifier);
 }
-BOOL script_is_running(NSString *identifier) { once(); @synchronized (gTweaks) { return gTweaks[identifier].active; } }
+BOOL script_is_loaded(NSString *identifier) { once(); if (rl_resident_has(identifier)) return YES; @synchronized (gTweaks) { return gTweaks[identifier] != nil; } }
+BOOL script_is_running(NSString *identifier) { once(); if (rl_resident_has(identifier)) return rl_resident_is_active(identifier); @synchronized (gTweaks) { return gTweaks[identifier].active; } }
 
 NSString *script_eval(NSString *code) {
     once(); if (!g_rl_ready) return @"the bridge is not ready (Inject first)";
+    if ([code hasPrefix:@"@"]) return rl_resident_eval([code substringFromIndex:1]);      // in the engine that lives in the target
     ScriptTweak *tw; @synchronized (gTweaks) { tw = gTweaks[@"console"]; if (!tw) gTweaks[@"console"] = tw = make_tweak(@"console"); }
     __block NSString *out = nil;
     void (^run)(void) = ^{ @autoreleasepool { JSValue *v = nil; @try { v = [tw.context evaluateScript:code]; } @catch (id e) { out = [NSString stringWithFormat:@"exception: %@", e]; return; }

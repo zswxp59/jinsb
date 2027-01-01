@@ -2,6 +2,7 @@
 #import "AppInject.h"
 #include <signal.h>
 #import "Bridge.h"
+#import "KeepRunning.h"
 #import "Kernel.h"
 #import "Prefs.h"
 #import "Script.h"
@@ -30,6 +31,7 @@ enum { NE = sizeof gE / sizeof *gE };
 static engine *gNow; static BOOL gBusy;
 static engine *engine_of(NSString *bundle) { for (int i = 0; i < NE; i++) if (gE[i].bundle && *gE[i].ready && [gE[i].bundle isEqualToString:bundle] && gE[i].alive()) return &gE[i]; return NULL; }
 BOOL app_is_running_tweaks(NSString *bundle) { return engine_of(bundle) != NULL; }
+BOOL app_is_entering(void) { return gBusy; }
 
 // ---------------- what SpringBoard knows about the apps ----------------
 @interface NSObject (AppInjectRemote)
@@ -58,6 +60,7 @@ NSArray<TargetApp *> *app_list(void) {
 static int pid_of(NSString *bundle) {
     @try { id state = [[[(id)rl_getClass("SBApplicationController") sharedInstance] applicationWithBundleIdentifier:bundle] processState]; return state ? [state pid] : 0; } @catch (id e) { return 0; }
 }
+void app_each_running(void (^each)(NSString *bundle, int pid)) { for (int i = 0; i < NE; i++) { NSString *b = gE[i].used ? gE[i].bundle : nil; int pid = b && engine_of(b) ? pid_of(b) : 0; if (pid) each(b, pid); } }
 static void open_app(NSString *bundle, BOOL behind) {
     @try { [(id)[(id)rl_getClass("UIApplication") sharedApplication] launchApplicationWithIdentifier:bundle suspended:behind]; } @catch (id e) { rl_log(@"[APPS] opening %@: %@", bundle, e); }
 }
@@ -120,7 +123,7 @@ static NSString *enter(NSString *bundle) {
     if (!*e->armed) { e->used = 0; e->bundle = nil; return T(@"The app could not be prepared, see the Log tab. Close it, open it again and try once more."); }
     open_app(bundle, NO);           // its threads run again and one of them calls in
     if (e->channel() || e->start()) return T(@"No connection to the app, see the Log tab. Close the app and try again.");
-    rl_log(@"[APPS] === tweaks run in %@ ===", a.name); return nil;
+    rl_log(@"[APPS] === tweaks run in %@ ===", a.name); keep_app_entered(bundle, pid); return nil;
 }
 void app_inject(NSString *bundle, void (^done)(NSString *)) {
     if (gBusy) { if (done) done(T(@"Another app is being entered right now.")); return; } gBusy = YES;
@@ -138,6 +141,7 @@ void tweak_script_set_active(NSString *identifier, BOOL on) {
     NSString *app = app_of(sources_installed_package(identifier)); if (!app) { script_set_active(identifier, on); return; }
     engine *e = engine_of(app); if (e) e->set_active(identifier, on);
 }
+BOOL tweak_script_is_loaded(NSString *identifier) { return app_of(sources_installed_package(identifier)) ? tweak_script_is_running(identifier) : script_is_loaded(identifier); }
 BOOL tweak_script_is_running(NSString *identifier) {
     NSString *app = app_of(sources_installed_package(identifier)); if (!app) return script_is_running(identifier);
     engine *e = engine_of(app); return e && e->is_running(identifier);

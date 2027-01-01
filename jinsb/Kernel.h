@@ -5,6 +5,7 @@
 // Opens kernel read/write, takes read-write sandbox extensions for the data volume (the call pumps are files in
 // /private/var/tmp), runs `hook` with fast kernel I/O open, then closes everything again. 0 = the hook ran.
 int kernel_run(void (*hook)(void));
+int kernel_busy(void);                                          // a session is open: ending this app now would leave it open for ever
 
 int fc_kread(uint64_t address, void *out, uint32_t size);       // 0 = read
 int fc_kernel_39bit(void);                                      // 1 = kernel addresses have 39 bits (A13 ... A17), 0 = 47 (M-series, iPhone 19)

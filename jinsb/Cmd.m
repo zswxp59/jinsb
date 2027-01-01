@@ -180,6 +180,7 @@ void rl_cmd_loop(void) {
                         for (UIScene *sc in UIApplication.sharedApplication.connectedScenes) { rl_log(@"[CMD]   SCENE %@ %@ state %ld", sc.class, sc.session.persistentIdentifier, (long)sc.activationState);
                             SEL all = NSSelectorFromString(@"_allWindows"); NSArray *ws = [sc respondsToSelector:all] ? [sc valueForKey:@"_allWindows"] : [sc isKindOfClass:UIWindowScene.class] ? ((UIWindowScene *)sc).windows : nil;
                             for (UIWindow *w in ws) { rl_log(@"[CMD]   WINDOW %@ %@ hidden %d", w.class, NSStringFromCGRect(w.frame), w.hidden); if (t.count > 1 && [NSStringFromClass(w.class) containsString:t[1]]) rl_log(@"[CMD]   %@", [w valueForKey:@"recursiveDescription"]); } } });
+                    else if ([t[0] isEqualToString:@"window"] && t.count > 1) { extern void mw_createWindowForApp(NSString *bundleID, NSString *sceneID); NSString *bid = t[1]; dispatch_async(rl_tweak_queue(), ^{ mw_createWindowForApp(bid, nil); }); }       // MilkyWay: a running app in a window
                     else if ([t[0] isEqualToString:@"apps"]) for (TargetApp *a in app_list()) rl_log(@"[CMD]   %@ %@ (%@)", a.bundle, a.name, a.executable);
                     else if ([t[0] isEqualToString:@"app"] && line.length > 4) rl_log(@"[CMD]   %@", app_eval([line substringFromIndex:4]));       // a line of JavaScript in the app entered last
                     else if ([t[0] isEqualToString:@"apphooks"]) rl_log(@"[CMD]   %@", app_hook_stats());

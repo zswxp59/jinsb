@@ -13,6 +13,9 @@
 @property (nonatomic, strong) UIButton *maxButton;
 @property (nonatomic, strong) UIView *sizeChanger;
 @property (nonatomic) BOOL isOpen;
+@property (nonatomic) BOOL showsKeyboard;
+@property (nonatomic, strong) UIViewController *sceneViewController;
+@property (nonatomic, strong) UIViewController *keyboardPath;
 @property (nonatomic) CGPoint offset;
 @property (nonatomic) CGPoint prevPos;
 @property (nonatomic) CGRect oldFrame;

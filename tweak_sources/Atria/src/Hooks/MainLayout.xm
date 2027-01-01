@@ -64,7 +64,10 @@ static BOOL ARINativeLayout(void) { return [ARITweakManager usesNativeLayout]; }
 	ARITweakManager *manager = [ARITweakManager sharedInstance];
 	NSString *location = self.iconLocation;
 	BOOL root = IsLocationRoot(location), dock = IsLocationDock(location);
-	if(!root && !dock) return;
+	if(!root && !dock) {
+		[self _atriaApplyLabels:location];
+		return;
+	}
 	[manager noteListView:self];
 
 	Class customClass = objc_getClass("SBHCustomIconListLayoutProvider");
@@ -108,12 +111,39 @@ static BOOL ARINativeLayout(void) { return [ARITweakManager usesNativeLayout]; }
 	if(!native) return;
 	self._atriaNativeProvider = native;
 	[self setLayoutProvider:native];
+	if([ARITweakManager usesNativeLabels]) [self _atriaRefreshLabels];
 }
 
-- (void)didAddIconView:(id)arg1 {
-	%orig(arg1);
-	// Once an icon has been added, update layout
-	if(IconListIsRoot(self) && [self.icons count] == 1) self._atriaNeedsLayout = YES;
+// jinsb: icon names in folders and in the App Library. Their layout says whether names are shown, so SpringBoard is told
+// once per list; a hook on every icon made the pages stutter (issue #110). The home screen's own layout: _atriaUpdateLayoutCache.
+%new
+- (void)_atriaApplyLabels:(NSString *)location {
+	if(![ARITweakManager usesNativeLabels]) return;
+	NSString *key = IsLocationFolder(location) ? @"hideLabelsFolders" : (IsLocationAppLibrary(location) || IsLocationAppLibraryPod(location)) ? @"hideLabelsAppLibrary" : nil;
+	if(!key) return;
+	static NSMapTable *done;
+	if(!done) done = [NSMapTable weakToStrongObjectsMapTable];
+	ARITweakManager *manager = [ARITweakManager sharedInstance];
+	NSNumber *generation = @(manager.settingsGeneration);
+	if([[done objectForKey:self] isEqual:generation]) return;
+	[done setObject:generation forKey:self];
+	SBIconListFlowExtendedLayout *layout = self.layout;
+	if(![layout respondsToSelector:@selector(layoutConfiguration)]) return;
+	SBIconListGridLayoutConfiguration *config = layout.layoutConfiguration;
+	BOOL show = ![manager boolValueForKey:key];
+	if(config.showsLabels != show) config.showsLabels = show;
+	[self _atriaRefreshLabels];
+}
+
+// The icons that are already there
+%new
+- (void)_atriaRefreshLabels {
+	Class iconClass = objc_getClass("SBIconView");
+	for(UIView *view in self.subviews) {
+		if(![view isKindOfClass:iconClass]) continue;
+		[(SBIconView *)view _updateLabelArea];
+		[(SBIconView *)view _updateLabel];
+	}
 }
 
 %new
@@ -152,6 +182,8 @@ static BOOL ARINativeLayout(void) { return [ARITweakManager usesNativeLayout]; }
 
 		NSUInteger cols = [manager intValueForKey:@"hs_columns" forListView:self];
 		NSUInteger rows = [manager intValueForKey:@"hs_rows" forListView:self];
+
+		if([ARITweakManager usesNativeLabels] && [manager boolValueForKey:@"hideLabels"]) config.showsLabels = NO;
 
 		// Set number of columns/rows, inverting for landscape
 		// (landscape gets them inverted unless this display keeps its portrait grid there - iPhone Duo inner display)
@@ -330,6 +362,12 @@ static BOOL ARINativeLayout(void) { return [ARITweakManager usesNativeLayout]; }
 // The hook the native mode replaces (see _atriaEnsureNativeLayout)
 %group ListLayoutHook
 %hook SBIconListView
+
+- (void)didAddIconView:(id)arg1 {
+	%orig(arg1);
+	// Once an icon has been added, update layout (the native mode looks at the number of icons itself)
+	if(IconListIsRoot(self) && [self.icons count] == 1) self._atriaNeedsLayout = YES;
+}
 
 - (SBIconListFlowExtendedLayout *)layout {
 	SBIconListFlowExtendedLayout *orig = %orig;

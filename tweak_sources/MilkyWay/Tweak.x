@@ -4,6 +4,7 @@
 #import "MWSceneHelper.h"
 #import "MWBackgrounderManager.h"
 #import "MWThemeManager.h"
+#import "MWKeyboard.h"
 
 #define SCALE_MODE_PLIST @"/var/mobile/Library/Preferences/com.milkyway.reborn.scalemode.plist"
 #define MW_LOG(fmt, ...) NSLog(@"[MilkyWayReborn] " fmt, ##__VA_ARGS__)
@@ -144,7 +145,7 @@ static void mw_startFollowingDisplay(void) {
 }
 
 // Helper: create a windowed view from a bundle ID
-static void mw_createWindowForApp(NSString *bundleID, NSString *sceneID) {
+void mw_createWindowForApp(NSString *bundleID, NSString *sceneID) {
     if (!bundleID) return;
     MW_LOG(@"Creating window for %@ (scene: %@)", bundleID, sceneID);
 
@@ -305,6 +306,7 @@ static void mw_createWindowForApp(NSString *bundleID, NSString *sceneID) {
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 100 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
             [windowView updateLayers];
             [windowView layoutSubviews];
+            mw_keyboard_attach(windowView);
         });
     });
 }
@@ -349,7 +351,7 @@ static void mw_createWindowForApp(NSString *bundleID, NSString *sceneID) {
         vc.view.backgroundColor = [UIColor clearColor];
     }
 
-    window.windowLevel = UIWindowLevelAlert - 1;
+    window.windowLevel = UIWindowLevelStatusBar - 50;      // above the Home Screen, below the keyboard
     [MWPassthroughWindow setSharedInstance:window];
     window.hidden = NO;
     mw_startFollowingDisplay();
@@ -571,6 +573,7 @@ static void mw_createWindowForApp(NSString *bundleID, NSString *sceneID) {
         if (bid) {
             [mgr setForeground:bid enabled:NO];
             [MWPassthroughWindow removeWindowedId:bid];
+            mw_keyboard_detach(bid);
             // Clean up RBS assertion
             id assertion = _activeAssertions[bid];
             if (assertion && [assertion respondsToSelector:@selector(invalidate)])
@@ -760,7 +763,7 @@ static void mw_setupPassthroughWindowIfNeeded(void) {
         vc.view = ptView;
         vc.view.backgroundColor = [UIColor clearColor];
     }
-    window.windowLevel = UIWindowLevelAlert - 1;
+    window.windowLevel = UIWindowLevelStatusBar - 50;      // above the Home Screen, below the keyboard
     [MWPassthroughWindow setSharedInstance:window];
     window.hidden = NO;
     mw_startFollowingDisplay();

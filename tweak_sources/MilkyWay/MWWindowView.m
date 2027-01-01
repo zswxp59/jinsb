@@ -3,6 +3,7 @@
 #import "MWSceneHelper.h"
 #import "MWBackgrounderManager.h"
 #import "MWPassthroughWindow.h"
+#import "MWKeyboard.h"
 
 #define SCALE_MODE_PLIST @"/var/mobile/Library/Preferences/com.milkyway.reborn.scalemode.plist"
 
@@ -46,6 +47,7 @@
     label.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight |
                              UIViewAutoresizingFlexibleRightMargin | UIViewAutoresizingFlexibleBottomMargin |
                              UIViewAutoresizingFlexibleTopMargin;
+    label.textAlignment = NSTextAlignmentCenter;
     self.titleLabel = label;
 
     // Close button
@@ -133,9 +135,15 @@
     self.bundleIdentifier = identifier;
     self.contentView = contentView;
     self.scene = scene;
+    UIViewController *controller = nil; UIView *native = mw_keyboard_scene_view(scene, [self contentViewFrame].size, &controller);
+    if (native) {
+        self.sceneViewController = controller;
+        self.contentView = native;
+        if ([contentView respondsToSelector:@selector(invalidate)]) [(id)contentView invalidate];
+    }
     [self applyHostOrientation];
 
-    [self.mainView addSubview:contentView];
+    [self.mainView addSubview:self.contentView];
 
     CGRect cvFrame = [self contentViewFrame];
     CGFloat titleH = [MWThemeManager sharedInstance].titleBarHeight;
@@ -270,8 +278,23 @@
 
 #pragma mark - Layout (matches original - uses scaling transform)
 
+// The buttons stand in the middle of the bar's height, and the name in the middle of the window - or, where that would bring it
+// under the buttons, between them and the resize handle. (The frames of the theme made the name begin below the third button.)
+- (void)layoutTitleBar {
+    if (!self.isOpen) return;
+    CGSize bar = self.titleBar.bounds.size; CGFloat left = 0, right = bar.width;
+    for (UIView *b in @[self.closeButton, self.minButton, self.maxButton, self.sizeChanger]) {
+        CGPoint c = b.center; c.y = bar.height / 2; b.center = c; CGRect f = b.frame;
+        if (c.x < bar.width / 2) left = MAX(left, CGRectGetMaxX(f)); else right = MIN(right, CGRectGetMinX(f));
+    }
+    CGFloat gap = 6, side = MAX(left, bar.width - right) + gap;
+    self.titleLabel.frame = bar.width - 2 * side >= 60 ? CGRectMake(side, 0, bar.width - 2 * side, bar.height)
+                                                       : CGRectMake(left + gap, 0, MAX(0, right - left - 2 * gap), bar.height);
+}
+
 - (void)layoutSubviews {
     [super layoutSubviews];
+    [self layoutTitleBar];
 
     NSDictionary *scalePrefs = [NSDictionary dictionaryWithContentsOfFile:SCALE_MODE_PLIST];
     NSUInteger orientation = [self contentViewOrientation];
@@ -362,6 +385,7 @@
 #pragma mark - Layer Updates
 
 - (void)updateLayers {
+    if (self.sceneViewController) return;          // SpringBoard's own view keeps its layers up to date itself
     if (!self.isOpen) return;
     if (!self.scene) return;
 
@@ -374,6 +398,8 @@
     NSArray *layers = [layerManager layers];
     if (!layers) return;
     if (![self.contentView respondsToSelector:@selector(_createHostViewForLayer:)]) return;
+    static MWPassthroughWindow *kbWindow = nil;
+    BOOL keyboard = NO;
 
     for (id layer in layers) {
         UIView *hostView = [(id)self.contentView _createHostViewForLayer:layer];
@@ -381,8 +407,9 @@
 
         NSString *className = NSStringFromClass([hostView class]);
 
-        if ([className isEqualToString:@"_UIExternalSceneLayerHostView"]) {
-            static MWPassthroughWindow *kbWindow = nil;
+        if ([className isEqualToString:@"_UIExternalSceneLayerHostView"] || [className containsString:@"Keyboard"]) {
+            keyboard = YES;
+            NSLog(@"[MilkyWay] keyboard layer of %@ in a %@", self.bundleIdentifier, className);
             if (!kbWindow) {
                 kbWindow = [[MWPassthroughWindow alloc] initWithNoRotation];
                 kbWindow.frame = [MWPassthroughWindow screenBoundsForView:kbWindow];
@@ -393,11 +420,19 @@
             for (UIView *sub in kbWindow.subviews) {
                 [sub removeFromSuperview];
             }
+            kbWindow.hidden = NO;
+            hostView.frame = kbWindow.bounds;
             [kbWindow addSubview:hostView];
+            self.showsKeyboard = YES;
         } else {
             hostView.frame = self.contentView.frame;
             [self.contentView addSubview:hostView];
         }
+    }
+    if (!keyboard && self.showsKeyboard) {         // it has gone: nothing of it stays over the screen
+        self.showsKeyboard = NO;
+        for (UIView *sub in [kbWindow.subviews copy]) [sub removeFromSuperview];
+        kbWindow.hidden = YES;
     }
     [self layoutSubviews];
 }
@@ -499,6 +534,8 @@
     }
     // Note: static assertion dict cleaned up by Tweak.x _didExitWithContext hook
 
+    mw_keyboard_detach(self.bundleIdentifier);
+
     // Stop keep-alive timer
     [MWSceneHelper stopKeepAliveForBundleID:self.bundleIdentifier];
 
@@ -513,6 +550,9 @@
     if ([self.contentView respondsToSelector:@selector(invalidate)]) {
         [(id)self.contentView invalidate];
     }
+
+    if ([self.sceneViewController respondsToSelector:@selector(invalidate)]) [(id)self.sceneViewController invalidate];
+    self.sceneViewController = nil;
 
     [self.contentView removeFromSuperview];
     [self removeFromSuperview];

@@ -859,6 +859,15 @@ static void ARIOptionalHooksChanged(void) {
     for(int i = 0; i < ariOptionalHookCount; i++) ariOptionalHooks[i]();
 }
 
++ (BOOL)usesNativeLabels {
+    static BOOL native = NO;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        native = [self usesNativeLayout] && [objc_getClass("SBIconListGridLayoutConfiguration") instancesRespondToSelector:@selector(setShowsLabels:)];
+    });
+    return native;
+}
+
 + (BOOL)usesNativeLayout {
 #ifdef RL_TWEAK_H
     static BOOL native = NO;

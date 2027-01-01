@@ -54,7 +54,7 @@ static NSAttributedString *buildTimeString(void) {
 
 static void refreshTrackedViews(void) {
     NSAttributedString *str = buildTimeString();
-    for (STUIStatusBarStringView *view in trackedTimeViews) {
+    for (STUIStatusBarStringView *view in [trackedTimeViews allObjects]) {     // a copy: a hook can add a clock meanwhile
         if (view.window || view.superview) {
             view.numberOfLines = 2;                       // keep 2-line layout so the date isn't clipped
             view.textAlignment = NSTextAlignmentCenter;

@@ -76,6 +76,7 @@ static NSDictionary<NSString *, NSArray<NSDictionary *> *> *Schema(void) {
         @"ClipLog": @[
             SW(@"images", @"Keep images", YES),
             SW(@"paste", @"Paste at once", YES),
+            SW(@"late", @"Save only when the list opens (if iOS asks at every copy)", NO),
             CH(@"open", @"Opens with a swipe up", @"On the keyboard", @"On the keyboard", @"At the right edge", @"At the left edge", @"Off"),
             SL(@"items", @"Entries kept", 100, 20, 300, 10),
             NOTE(@"A long swipe up that starts on the keyboard opens the list over any app, or give the Action button \"ClipLog\". Tap an entry to copy it again; swipe it for favourites and delete. Everything copied is kept, passwords too, unless the app marks them. The list stays on this device, in jinsb's folder."),
@@ -142,6 +143,16 @@ void prefs_set(NSString *tweak, NSString *key, id value) {
 void prefs_reset(NSString *tweak) {
     for (NSDictionary *r in prefs_schema(tweak)) if ([r[@"key"] length]) [NSUserDefaults.standardUserDefaults removeObjectForKey:store_key(tweak, r[@"key"])];
     notify(tweak);
+}
+
+NSArray<NSDictionary *> *prefs_switches(void) {
+    NSMutableArray *a = [NSMutableArray array];
+    void (^add)(NSString *, NSString *) = ^(NSString *tweak, NSString *name) {
+        for (NSDictionary *r in prefs_schema(tweak)) if ([r[@"kind"] integerValue] == PrefSwitch && [r[@"key"] length]) [a addObject:@{ @"tweak": tweak, @"name": name, @"key": r[@"key"], @"title": T(r[@"title"]) }];
+    };
+    for (NSString *t in rl_tweak_names()) if (rl_tweak_on(t)) add(t, t);
+    for (NSDictionary *p in sources_installed()) if (rl_device_fits(p[@"only"]) && rl_tweak_on(p[@"id"])) add(p[@"id"], p[@"name"] ?: p[@"id"]);
+    return a;
 }
 
 // ---- what a tweak asks (RLTweak.h) ----

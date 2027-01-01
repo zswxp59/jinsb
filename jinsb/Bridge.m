@@ -649,9 +649,9 @@ int rl_start(void) {
     static pthread_t t; if (g_inj_excname) pthread_create(&t, NULL, rl_hook_thread_main, NULL);        // (the keyboard: calls, no hooks)
     g_rl_ready = 1;
 #ifdef RL_APP_ENGINE        // only scripts run in an app; the compiled tweaks are SpringBoard's
-    rl_hooks_install_pending();
+    rl_hooks_install_pending(); script_adopt();
 #else
-    rl_leftovers_clean(); rl_hooks_install_pending(); rl_tweaks_start();
+    rl_leftovers_clean(); rl_hooks_install_pending(); script_adopt(); rl_tweaks_start();
 #endif
     script_start_all(); return 0;
 }
@@ -679,6 +679,14 @@ static void keep_from_being_ended(int pid) {
         id a = [[(id)rl_getClass("RBSAssertion") alloc] initWithExplanation:@"jinsb" target:target attributes:@[stay, band]]; BOOL ok = a && [a acquireWithError:NULL];
         rl_log(@"[BRIDGE] keep-alive: protection against being ended in the background -> %s", ok ? "granted" : "refused"); if (ok) g_guard = a;
     } @catch (id e) { rl_log(@"[BRIDGE] keep-alive: no protection against being ended: %@", e); }
+}
+// The same for another process, on a memory rank of the caller's choice (an app whose tweaks should last, KeepRunning.m).
+id rl_protect(int pid, int band) {
+    @try {
+        id target = pid > 0 ? [(id)rl_getClass("RBSTarget") targetWithPid:pid] : nil, stay = [(id)rl_getClass("RBSResistTerminationGrant") grantWithResistance:40], rank = [(id)rl_getClass("RBSJetsamPriorityGrant") grantWithBand:(NSUInteger)band];
+        if (!target || !stay || !rank) return nil;
+        id a = [[(id)rl_getClass("RBSAssertion") alloc] initWithExplanation:@"jinsb app" target:target attributes:@[stay, rank]]; return a && [a acquireWithError:NULL] ? a : nil;
+    } @catch (id e) { rl_log(@"[BRIDGE] pid %d is not protected: %@", pid, e); return nil; }
 }
 int rl_keepalive(void) {
     @autoreleasepool {

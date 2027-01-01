@@ -1,6 +1,7 @@
 //  AppDelegate.m
 
 #import "AppDelegate.h"
+#import "KeepRunning.h"
 
 @interface AppDelegate ()
 
@@ -20,8 +21,12 @@
     if ([NSProcessInfo.processInfo.arguments containsObject:@"shortcut"]) inject_in_background(^(NSString *why) { app_log([@"[INJ] shortcut: " stringByAppendingString:why ?: @"the tweaks run"].UTF8String); });
     // personal seed: when the container was emptied by an update, put the usual sources and tweaks back
     extern void strata_seed(void); strata_seed();
+    keep_launched();
     return YES;
 }
+
+// iOS started or woke this app because one of its downloads has ended (KeepRunning.m).
+- (void)application:(UIApplication *)application handleEventsForBackgroundURLSession:(NSString *)identifier completionHandler:(void (^)(void))done { keep_session_events(identifier, done); }
 
 
 #pragma mark - UISceneSession lifecycle
