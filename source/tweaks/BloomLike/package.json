@@ -1,0 +1,101 @@
+{
+ "id": "com.strata.bloom",
+ "name": "Bloom like",
+ "version": "1.0.56",
+ "author": "Strata",
+ "description": "Animations de notifications façon Bloom sur l'écran verrouillé, avec Blackout. Non officiel, pour jinsb.",
+ "section": "Écran verrouillé",
+ "prefs": [
+  {
+   "key": "enabled",
+   "title": "Activé",
+   "kind": "switch",
+   "default": true
+  },
+  {
+   "key": "note1",
+   "title": "Se joue uniquement quand l'écran est verrouillé et qu'une notification arrive.",
+   "kind": "note"
+  },
+  {
+   "key": "ignoreLock",
+   "title": "TEST : jouer même écran déverrouillé (déclenche une démo)",
+   "kind": "switch",
+   "default": false
+  },
+  {
+   "key": "islandCalib",
+   "title": "CALIBRAGE : afficher le cadre de l'ile dynamique (capture d'ecran ensuite)",
+   "kind": "switch",
+   "default": false
+  },
+  {
+   "key": "style",
+   "title": "Style d'animation",
+   "kind": "choice",
+   "options": [
+    "Blossom petals"
+   ],
+   "default": "Blossom petals"
+  },
+  {
+   "key": "speed",
+   "title": "Vitesse",
+   "kind": "slider",
+   "min": 0.4,
+   "max": 3,
+   "step": 0.1,
+   "default": 1.4
+  },
+  {
+   "key": "repeats",
+   "title": "Nombre de répétitions",
+   "kind": "slider",
+   "min": 1,
+   "max": 5,
+   "step": 1,
+   "default": 2
+  },
+  {
+   "key": "strength",
+   "title": "Intensité (%)",
+   "kind": "slider",
+   "min": 10,
+   "max": 100,
+   "step": 5,
+   "default": 70
+  },
+  {
+   "key": "position",
+   "title": "Position de l'animation",
+   "kind": "choice",
+   "options": [
+    "Dynamic Island"
+   ],
+   "default": "Dynamic Island"
+  },
+  {
+   "key": "blackout",
+   "title": "Blackout (assombrir l'écran pendant l'animation)",
+   "kind": "switch",
+   "default": false
+  },
+  {
+   "key": "blackoutStay",
+   "title": "Blackout : rester éteint jusqu'au déverrouillage",
+   "kind": "switch",
+   "default": false
+  },
+  {
+   "key": "showInDND",
+   "title": "Afficher aussi en mode Ne pas déranger",
+   "kind": "switch",
+   "default": true
+  },
+  {
+   "key": "note3",
+   "title": "Si rien ne se passe, le log dans jinsb indique quelle détection de notification a été trouvée (et envoie-moi ce log).",
+   "kind": "note"
+  }
+ ]
+}

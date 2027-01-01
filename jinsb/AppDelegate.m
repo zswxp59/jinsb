@@ -18,6 +18,8 @@
     // test aid: what the action of the Shortcuts app does, for a start without a window (devicectl ... --no-activate)
     extern void inject_in_background(void (^)(NSString *)); extern void app_log(const char *);
     if ([NSProcessInfo.processInfo.arguments containsObject:@"shortcut"]) inject_in_background(^(NSString *why) { app_log([@"[INJ] shortcut: " stringByAppendingString:why ?: @"the tweaks run"].UTF8String); });
+    // personal seed: when the container was emptied by an update, put the usual sources and tweaks back
+    extern void strata_seed(void); strata_seed();
     return YES;
 }
 

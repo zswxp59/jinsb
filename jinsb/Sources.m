@@ -204,6 +204,35 @@ void sources_icon(NSDictionary *item, void (^done)(UIImage *)) {
     get(url.absoluteURL, 4 * 1024 * 1024, ^(NSData *data, NSString *error) { give(data); });
 }
 
+// ---------------- personal seed (zswxp59 fork) ----------------
+// The source list and the installed tweaks live in the app container. An update that empties the
+// container wipes them. When the saved list is empty, put the usual sources back and reinstall
+// the com.strata.* packages that come with this build of jinsb.
+void strata_seed(void) {
+    load();
+    if ([[NSUserDefaults.standardUserDefaults arrayForKey:@"sources"] count]) return;
+    NSArray *urls = @[
+        @"https://zswxp59.github.io/bloom-jinsb",
+        @"https://raw.githubusercontent.com/Mr-P0tat00/jinsb-duobar/main/repo.json",
+        @"https://loberjailed.github.io/Lober26-Source/stable-en.json",
+        @"https://repo.rin.pink/jinsb/",
+        @"https://raw.githubusercontent.com/Alaaaya/jinsb/add-dockmotion/hosted-source-alaa15/repo.json",
+        @"https://raw.githubusercontent.com/rAze-ux/Hvrizxn/main/jinsb_source/public/repo.json",
+        @"https://raw.githubusercontent.com/NightVibes33/jinsb/main/public/repo.json",
+        @"https://xnucade.github.io/springboard-accents/",
+        @"https://jinsb.mommy.wiki/",
+        @"https://raze-ux.github.io/dynamic/",
+        @"https://jond-ie.github.io/jinsb-repo",
+    ];
+    for (NSString *url in urls) sources_add(url);
+    for (NSDictionary *p in sources_all().firstObject[@"packages"]) {
+        NSString *identifier = text(p[@"id"]);
+        if (identifier.length > 10 && [identifier hasPrefix:@"com.strata."] && !sources_installed_package(identifier))
+            sources_install(p, nil);
+    }
+    rl_log(@"[SOURCES] seeded %lu sources", (unsigned long)urls.count);
+}
+
 // ---------------- settings ----------------
 NSArray<NSDictionary *> *sources_prefs_schema(NSString *identifier) {
     NSArray *rows = sources_installed_package(identifier)[@"prefs"]; if (![rows isKindOfClass:NSArray.class] || !rows.count) return nil;

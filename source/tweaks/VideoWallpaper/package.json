@@ -1,0 +1,46 @@
+{
+ "id": "com.strata.videowallpaper",
+ "name": "VideoWallpaper",
+ "version": "1.6",
+ "author": "Strata",
+ "description": "Video en boucle derriere l'ecran verrouille et l'accueil (v1.6 : placee dans la couche du wallpaper, devant la photo). Pause dans les apps, always-on, ecran eteint.",
+ "section": "Wallpaper",
+ "prefs": [
+  {
+   "key": "enabled",
+   "title": "Show the video wallpaper",
+   "kind": "switch",
+   "default": true
+  },
+  {
+   "key": "showLock",
+   "title": "Lock screen",
+   "kind": "switch",
+   "default": true
+  },
+  {
+   "key": "showHome",
+   "title": "Home screen",
+   "kind": "switch",
+   "default": true
+  },
+  {
+   "key": "muted",
+   "title": "Muted",
+   "kind": "switch",
+   "default": true
+  },
+  {
+   "key": "pauseInApps",
+   "title": "Pause while an app is open",
+   "kind": "switch",
+   "default": true
+  },
+  {
+   "key": "url",
+   "title": "Video address",
+   "kind": "text",
+   "default": "https://raw.githubusercontent.com/zswxp59/bloom-jinsb/main/Au-vent-5s.mp4"
+  }
+ ]
+}
