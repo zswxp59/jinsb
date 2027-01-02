@@ -247,11 +247,10 @@ void sources_icon(NSDictionary *item, void (^done)(UIImage *)) {
 
 // ---------------- personal seed (zswxp59 fork) ----------------
 // The source list and the installed tweaks live in the app container. An update that empties the
-// container wipes them. When the saved list is empty, put the usual sources back and reinstall
-// the com.strata.* packages that come with this build of jinsb.
+// container wipes them. Each launch makes sure the usual sources are present (sources_add dedupes)
+// and reinstalls the com.strata.* packages that come with this build of jinsb.
 void strata_seed(void) {
     load();
-    if ([[NSUserDefaults.standardUserDefaults arrayForKey:@"sources"] count]) return;
     NSArray *urls = @[
         @"https://zswxp59.github.io/bloom-jinsb",
         @"https://raw.githubusercontent.com/Mr-P0tat00/jinsb-duobar/main/repo.json",
@@ -264,14 +263,20 @@ void strata_seed(void) {
         @"https://jinsb.mommy.wiki/",
         @"https://raze-ux.github.io/dynamic/",
         @"https://jond-ie.github.io/jinsb-repo",
+        @"https://raw.githubusercontent.com/Strezzy/jinsb-tweaks/main/repo.json",
+        @"https://raze-ux.github.io/jinsb_repo/",
     ];
-    for (NSString *url in urls) sources_add(url);
+    // v2 : au lieu de ne semer que si la liste est vide, on s'assure que chaque adresse
+    // habituelle est presente (sources_add ignore les doublons). Retirer une source a la
+    // main la verra revenir au prochain lancement - acceptable pour un fork personnel.
+    int added = 0;
+    for (NSString *url in urls) if (sources_add(url) == nil) added++;
     for (NSDictionary *p in sources_all().firstObject[@"packages"]) {
         NSString *identifier = text(p[@"id"]);
         if (identifier.length > 10 && [identifier hasPrefix:@"com.strata."] && !sources_installed_package(identifier))
             sources_install(p, nil);
     }
-    rl_log(@"[SOURCES] seeded %lu sources", (unsigned long)urls.count);
+    if (added) rl_log(@"[SOURCES] seeded %lu sources (%d nouvelles)", (unsigned long)urls.count, added);
 }
 
 // ---------------- settings ----------------
