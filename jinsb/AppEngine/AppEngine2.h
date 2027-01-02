@@ -17,6 +17,7 @@
 #define g_inj_main_thread_port ae2_g_inj_main_thread_port
 #define g_inj_ready ae2_g_inj_ready
 #define g_inj_sbpid ae2_g_inj_sbpid
+#define g_inj_stopping ae2_g_inj_stopping
 #define g_local_handoff ae2_g_local_handoff
 #define g_pumpA ae2_g_pumpA
 #define g_pumpB ae2_g_pumpB
@@ -24,6 +25,7 @@
 #define g_pump_is_tweak_thread ae2_g_pump_is_tweak_thread
 #define g_pump_loop ae2_g_pump_loop
 #define g_pump_sign ae2_g_pump_sign
+#define g_rl_gen ae2_g_rl_gen
 #define g_rl_keepalive ae2_g_rl_keepalive
 #define g_rl_ready ae2_g_rl_ready
 #define g_slow_to_ ae2_g_slow_to_
@@ -41,6 +43,7 @@
 #define inject_app_channel ae2_inject_app_channel
 #define inject_bootstrap ae2_inject_bootstrap
 #define inject_local ae2_inject_local
+#define inject_reset ae2_inject_reset
 #define inject_set_target ae2_inject_set_target
 #define inject_target_phase2 ae2_inject_target_phase2
 #define pump_begin ae2_pump_begin
@@ -52,10 +55,12 @@
 #define pump_cstr ae2_pump_cstr
 #define pump_end ae2_pump_end
 #define pump_fn ae2_pump_fn
+#define pump_fn_reset ae2_pump_fn_reset
 #define pump_frame ae2_pump_frame
 #define pump_invoking ae2_pump_invoking
 #define pump_local_create ae2_pump_local_create
 #define pump_own ae2_pump_own
+#define pump_reset ae2_pump_reset
 #define pump_ret ae2_pump_ret
 #define pump_run ae2_pump_run
 #define pump_scratch ae2_pump_scratch
@@ -98,6 +103,7 @@
 #define rl_device_fits ae2_rl_device_fits
 #define rl_device_is_duo ae2_rl_device_is_duo
 #define rl_dump_views ae2_rl_dump_views
+#define rl_engine_reset ae2_rl_engine_reset
 #define rl_ent ae2_rl_ent
 #define rl_excport ae2_rl_excport
 #define rl_export ae2_rl_export
@@ -118,6 +124,7 @@
 #define rl_hooks_available ae2_rl_hooks_available
 #define rl_hooks_install_pending ae2_rl_hooks_install_pending
 #define rl_hooks_remove_all ae2_rl_hooks_remove_all
+#define rl_hooks_reset ae2_rl_hooks_reset
 #define rl_import ae2_rl_import
 #define rl_is_local_class_name ae2_rl_is_local_class_name
 #define rl_is_tweak_class ae2_rl_is_tweak_class
@@ -172,6 +179,7 @@
 #define rl_resident_eval ae2_rl_resident_eval
 #define rl_resident_has ae2_rl_resident_has
 #define rl_resident_is_active ae2_rl_resident_is_active
+#define rl_resident_reset ae2_rl_resident_reset
 #define rl_resident_set_active ae2_rl_resident_set_active
 #define rl_resident_start ae2_rl_resident_start
 #define rl_resident_stop ae2_rl_resident_stop
@@ -197,6 +205,7 @@
 #define rl_tweak_queue ae2_rl_tweak_queue
 #define rl_tweak_set ae2_rl_tweak_set
 #define rl_tweak_switched ae2_rl_tweak_switched
+#define rl_tweakrt_reset ae2_rl_tweakrt_reset
 #define rl_tweaks_start ae2_rl_tweaks_start
 #define rl_twin_remote ae2_rl_twin_remote
 #define rl_when_app_gone ae2_rl_when_app_gone
@@ -204,6 +213,7 @@
 #define script_eval ae2_script_eval
 #define script_is_loaded ae2_script_is_loaded
 #define script_is_running ae2_script_is_running
+#define script_reset ae2_script_reset
 #define script_set_active ae2_script_set_active
 #define script_start ae2_script_start
 #define script_start_all ae2_script_start_all

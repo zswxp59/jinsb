@@ -50,13 +50,23 @@ void rl_when_app_gone(id target, SEL selector, NSUInteger argument);
 @property (nonatomic) BOOL active;
 @property (nonatomic, strong) NSMutableArray *fixed;     // methods answered by a constant (always())
 @property (nonatomic, strong) NSMutableArray *keep;      // hook records
+@property (nonatomic, strong) NSMutableArray *timers;    // repeating dispatch_source_t timers (every())
 @property (nonatomic, strong) NSMutableArray<JSValue *> *switches;      // onSwitch handlers
 @end
 @implementation ScriptTweak
 @end
 
+#ifdef RL_APP_ENGINE
+extern JSVirtualMachine *app_shared_jsvm(void);
+#endif
 static JSVirtualMachine *gVM; static NSMutableDictionary<NSString *, ScriptTweak *> *gTweaks;
-static void once(void) { static dispatch_once_t t; dispatch_once(&t, ^{ gVM = [JSVirtualMachine new]; gTweaks = [NSMutableDictionary dictionary]; }); }
+static void once(void) { static dispatch_once_t t; dispatch_once(&t, ^{
+#ifdef RL_APP_ENGINE
+    gVM = app_shared_jsvm();
+#else
+    gVM = [JSVirtualMachine new];
+#endif
+    gTweaks = [NSMutableDictionary dictionary]; }); }
 static void fail(JSContext *c, NSString *format, ...) NS_FORMAT_FUNCTION(2, 3);
 static void fail(JSContext *c, NSString *format, ...) {
     va_list ap; va_start(ap, format); NSString *m = [[NSString alloc] initWithFormat:format arguments:ap]; va_end(ap);
@@ -373,7 +383,7 @@ static ScriptFixed *fixed_make(ScriptTweak *tw, NSString *cname, NSString *sname
 }
 
 static ScriptTweak *make_tweak(NSString *identifier) {
-    once(); ScriptTweak *tw = [ScriptTweak new]; tw.identifier = identifier; tw.active = YES; tw.keep = [NSMutableArray array]; tw.switches = [NSMutableArray array]; tw.fixed = [NSMutableArray array];
+    once(); ScriptTweak *tw = [ScriptTweak new]; tw.identifier = identifier; tw.active = YES; tw.keep = [NSMutableArray array]; tw.timers = [NSMutableArray array]; tw.switches = [NSMutableArray array]; tw.fixed = [NSMutableArray array];
     JSContext *c = [[JSContext alloc] initWithVirtualMachine:gVM]; tw.context = c; c.name = identifier; __weak ScriptTweak *weak = tw;
     c.exceptionHandler = ^(JSContext *cc, JSValue *e) { cc.exception = e; };
     c[@"__log"] = ^(NSString *line) { rl_log(@"[JS %@] %@", identifier, line); };
@@ -409,8 +419,8 @@ static ScriptTweak *make_tweak(NSString *identifier) {
     c[@"__pref"] = ^JSValue *(NSString *key) { return obj_to_js(prefs_get(identifier, key), [JSContext currentContext]); };
     c[@"__setPref"] = ^(NSString *key, JSValue *v) { id value = v.isBoolean ? @(v.toBool) : v.isNumber ? v.toNumber : v.isString ? v.toString : nil; BOOL known = NO;
         for (NSDictionary *r in prefs_schema(identifier)) known |= [r[@"key"] isEqual:key]; if (value && known) prefs_set(identifier, key, value); else rl_log(@"[JS %@] setPref: %@", identifier, known ? @"a text, a number or true/false is needed" : @"no such setting"); };
-    c[@"__onPrefs"] = ^(JSValue *fn) { ScriptTweak *t = weak; if (!t || !fn.isObject) return; [t.keep addObject:fn];
-        rl_pref_changed(identifier.UTF8String, ^{ dispatch_async(rl_tweak_queue(), ^{ ScriptTweak *t2 = weak; if (t2.active && g_rl_ready) run_guarded(t2, @"onPrefs", ^{ [fn callWithArguments:@[]]; }); }); }); };
+    c[@"__onPrefs"] = ^(JSValue *fn) { ScriptTweak *t = weak; if (!t || !fn.isObject) return; NSUInteger idx = t.keep.count; [t.keep addObject:fn];
+        rl_pref_changed(identifier.UTF8String, ^{ dispatch_async(rl_tweak_queue(), ^{ ScriptTweak *t2 = weak; if (t2.active && g_rl_ready && idx < t2.keep.count) { JSValue *f = t2.keep[idx]; run_guarded(t2, @"onPrefs", ^{ [f callWithArguments:@[]]; }); } }); }); };
     c[@"__onSwitch"] = ^(JSValue *fn) { ScriptTweak *t = weak; if (t && fn.isObject) [t.switches addObject:fn]; };
     c[@"__gone"] = ^(JSValue *target, NSString *sel, double arg) { id o = js_to_obj(target); if (o) rl_when_app_gone(o, sel_registerName(sel.UTF8String), (NSUInteger)arg); };
     c[@"__post"] = ^(NSString *name) { notify_post(name.UTF8String); };
@@ -431,7 +441,7 @@ static ScriptTweak *make_tweak(NSString *identifier) {
         extern dispatch_block_t jinsb_resting(dispatch_source_t source, dispatch_block_t block); turn = jinsb_resting(timer, turn);        // (rests while the display is off)
 #endif
         dispatch_source_set_event_handler(timer, turn);
-        dispatch_resume(timer); [t.keep addObject:timer];
+        dispatch_resume(timer); [t.timers addObject:timer];
         return [JSValue valueWithObject:^{ dispatch_source_cancel(timer); } inContext:cc]; };
     struct utsname u; uname(&u); CGRect b = UIScreen.mainScreen.bounds;
     c[@"device"] = @{ @"model": @(u.machine), @"system": UIDevice.currentDevice.systemVersion ?: @"", @"width": @(b.size.width), @"height": @(b.size.height), @"scale": @(UIScreen.mainScreen.scale), @"duo": rl_device_is_duo() ? @YES : @NO };
@@ -442,7 +452,7 @@ static ScriptTweak *make_tweak(NSString *identifier) {
 static BOOL start(NSString *identifier, NSString *script) {
     once(); if (!g_rl_ready || !script.length) return NO;
     @synchronized (gTweaks) { if (gTweaks[identifier]) { gTweaks[identifier].active = YES; return YES; } }
-    if (rl_resident_wanted() && rl_resident_start(identifier, script)) return YES;      // it lives in the target from now on (Resident.m)
+    if (rl_resident_wanted() ? rl_resident_start(identifier, script) : !rl_resident_stop(identifier)) return YES;      // it lives in the target from now on (Resident.m)
     ScriptTweak *tw = make_tweak(identifier); @synchronized (gTweaks) { gTweaks[identifier] = tw; }
     void (^run)(void) = ^{ run_guarded(tw, @"start", ^{ [tw.context evaluateScript:script withSourceURL:[NSURL URLWithString:[NSString stringWithFormat:@"jinsb://%@/tweak.js", identifier]]]; }); };
     if (rl_on_tweak_thread()) run(); else dispatch_sync(rl_tweak_queue(), run);
@@ -461,6 +471,7 @@ static BOOL for_this_target(NSDictionary *p) {
 }
 BOOL script_start(NSString *identifier) { NSDictionary *p = sources_installed_package(identifier); return p && for_this_target(p) && rl_device_fits(p[@"only"]) ? start(identifier, p[@"script"]) : NO; }
 void script_adopt(void) {
+    if (!rl_on_tweak_thread()) { dispatch_sync(rl_tweak_queue(), ^{ @autoreleasepool { script_adopt(); } }); return; }       // (see script_set_active)
     // what an earlier run of this app left in the target goes on, unless it was switched off or removed in the meantime
     NSMutableArray *on = [NSMutableArray array]; if (rl_resident_wanted()) for (NSDictionary *p in sources_installed()) if (for_this_target(p) && rl_device_fits(p[@"only"]) && rl_tweak_on(p[@"id"])) [on addObject:p[@"id"]];
 #ifndef RL_APP_ENGINE
@@ -472,12 +483,14 @@ void script_start_all(void) {
     for (NSDictionary *p in sources_installed()) {
         if (!for_this_target(p)) continue;
         if (!rl_device_fits(p[@"only"])) rl_log(@"[JS %@] is not for this device", p[@"id"]);
-        else if (rl_tweak_on(p[@"id"])) start(p[@"id"], p[@"script"]);
+        else dispatch_sync(rl_tweak_queue(), ^{ if (rl_tweak_on(p[@"id"])) script_start(p[@"id"]); });      // (asked when it is its turn: it may have been switched off or removed by then)
     }
 }
 void script_set_active(NSString *identifier, BOOL active) {
+    // Starts and switches take turns on the tweak queue: one that came in the middle of a start would find the tweak in neither engine.
+    if (!rl_on_tweak_thread()) { dispatch_async(rl_tweak_queue(), ^{ @autoreleasepool { script_set_active(identifier, active); } }); return; }
     once(); if (rl_resident_has(identifier)) {
-        if (active && !rl_resident_is_active(identifier)) dispatch_async(rl_tweak_queue(), ^{ @autoreleasepool { if (!script_start(identifier)) rl_resident_set_active(identifier, YES); } });      // (on again: with the script as it is installed now)
+        if (active && !rl_resident_is_active(identifier)) { if (!script_start(identifier)) rl_resident_set_active(identifier, YES); }      // (on again: with the script as it is installed now)
         else rl_resident_set_active(identifier, active);
         return; }
     ScriptTweak *tw; @synchronized (gTweaks) { tw = gTweaks[identifier]; }
@@ -485,8 +498,7 @@ void script_set_active(NSString *identifier, BOOL active) {
         if (tw.active == active) return;
         tw.active = active; rl_log(@"[JS %@] %@", identifier, active ? @"on" : @"off (its hooks pass the calls on)");
         // the script puts back what it changed (off) or applies it again (on)
-        void (^tell)(void) = ^{ for (ScriptFixed *f in tw.fixed) fixed_apply(tw, f); if (g_rl_ready) for (JSValue *fn in [tw.switches copy]) run_guarded(tw, @"onSwitch", ^{ [fn callWithArguments:@[@(active)]]; }); };
-        if (rl_on_tweak_thread()) tell(); else dispatch_async(rl_tweak_queue(), tell);
+        for (ScriptFixed *f in tw.fixed) fixed_apply(tw, f); if (g_rl_ready) for (JSValue *fn in [tw.switches copy]) run_guarded(tw, @"onSwitch", ^{ [fn callWithArguments:@[@(active)]]; });
     }
     else if (active) script_start(identifier);
 }
@@ -504,4 +516,22 @@ NSString *script_eval(NSString *code) {
         else { JSValue *j = [tw.context[@"JSON"] invokeMethod:@"stringify" withArguments:@[v]]; out = j.isUndefined ? v.toString : j.toString; tw.context.exception = nil; } } };
     if (rl_on_tweak_thread()) run(); else dispatch_sync(rl_tweak_queue(), run);
     return out ?: @"undefined";
+}
+
+void script_reset(void) {
+    if (!gTweaks) return;
+    void (^clean)(void) = ^{
+        NSArray<ScriptTweak *> *all;
+        @synchronized (gTweaks) { all = [gTweaks.allValues copy]; [gTweaks removeAllObjects]; }
+        for (ScriptTweak *tw in all) {
+            tw.active = NO;
+            for (dispatch_source_t timer in tw.timers) dispatch_source_cancel(timer);
+            [tw.timers removeAllObjects];
+            [tw.switches removeAllObjects];
+            [tw.fixed removeAllObjects];
+            [tw.keep removeAllObjects];
+            tw.context = nil;
+        }
+    };
+    if (rl_on_tweak_thread()) clean(); else dispatch_sync(rl_tweak_queue(), clean);
 }

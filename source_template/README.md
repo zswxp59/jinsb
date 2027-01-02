@@ -6,8 +6,32 @@ A source is a folder on a web server. Build it from this template:
     tools/make_source.py my_source -o public
     # put the folder "public" on a web server (GitHub Pages works) and add its address in the app's Sources tab
 
-Each folder in `tweaks/` is one tweak: `package.json` (what the app shows, and the tweak's settings), `tweak.js`
-(the tweak) and an optional `icon.png`. `source.json` and `icon.png` describe the source itself.
+Each folder in `tweaks/` is one tweak: `package.json` (what the app shows, and the tweak's settings), `Tweak.x`
+(the tweak, in Logos) and an optional `icon.png`. A `tweak.js` (a script, see below) can be there instead. `source.json` and `icon.png` describe the source itself.
+
+## Tweak.x
+
+Write the tweak in Logos. iOS loads no unsigned machine code, so what the app gets has to be a script: `make_source.py`
+makes it out of your source. That needs a Mac with Xcode, or clang and an iPhoneOS SDK in `$THEOS/sdks`; Theos itself is not needed.
+
+    tools/logos2js.py Tweak.x -o tweak.js                      # one file, to look at the script
+    tools/logos2js.py MyTheosProject -o my_source/tweaks/Name  # a whole project: tweak.js, and package.json out of
+                                                               # "control", the filter and the Root.plist of its settings
+
+What works: `%hook`, `%orig`, `%new`, `%property` (objects), `%group`, `%init`, `%ctor`, `%c`, `%log`, `MSHookIvar` (objects, numbers, `CGRect` and the
+like); classes of your own on `NSObject`, categories, blocks, properties, literals, `@try`, structs, `NSUserDefaults` / `CFPreferences` /
+the plist in `Library/Preferences` (they are the settings of `package.json`), associated objects, `NSTimer`, `dispatch_*`, `UIView` animations,
+notifications, `NSLog` (the app's log) and the usual functions of Core Graphics and `math.h`. `.m`, `.xm` and several files are fine, too.
+
+What does not is an error with file and line:
+
+* `%hookf`, `MSHookFunction`, `%subclass`, subclasses of `UIView` and other classes of iOS, C functions that are not in the list, `NSMutableString`, C++ objects
+* a block for iOS that uses its arguments or returns something (`^(NSData *data, ...)`). Those of `enumerate...`, `sortedArray...`, `UIView`, `NSTimer` and `addObserverForName:` work
+* `%orig` in a block that runs later, and `[super ...]` in a hook
+
+Strings, numbers, arrays and dictionaries are copies: changing an `NSMutableArray` that belongs to iOS changes nothing there. Keys of a
+dictionary are strings. Background queues do not exist, everything runs on the main thread. `#ifdef JINSB` marks code for here alone; there are also `jinsb_pref(@"key")`, `jinsb_setPref(@"key", value)`,
+`jinsb_onPrefs(^{ })`, `jinsb_onSwitch(^(BOOL on) { })` and `jinsb_views(@"ClassName")`. The limits at the end of the next part count here as well.
 
 To try a script before publishing it, launch the app with the arguments `inject cmd` and write a line
 `js <code>` into its `Documents/rl_cmd.txt`; the result is in the log.
@@ -26,7 +50,7 @@ jinsb runs it itself and passes every call on. A script need not care which of t
 | `hook("Name", "selector:", (self, orig, ...args) => {})` | replaces a method; `"+Name"` for a class method. Return a value if the method has one |
 | `after(seconds, fn)`, `every(seconds, fn)` | timers; `every` returns a function that stops it |
 | `pref("key")`, `onPrefs(fn)` | the settings of `package.json`, and a call when one changes |
-| `setPref("key", value)` | changes a setting, as if the user had done it (`onPrefs` is called too) |
+| `setPref("key", value)` | changes a setting, as if the user had done it (`onPrefs` is called too). While jinsb is closed the change holds until the next respring; jinsb keeps it for good once it is opened |
 | `onSwitch(on => {})` | the tweak was switched on or off in the app: put back what you changed, or apply it again |
 | `whenGone(obj, "setHidden:", 0)` | a message SpringBoard sends by itself if the app goes away (whole-number argument). It matters only while jinsb runs the script: a script that lives in SpringBoard stays |
 | `traffic()` | `[received, sent]`: the bytes over Wi-Fi, mobile data and cable since the start of the device |

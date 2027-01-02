@@ -1,5 +1,6 @@
 //  AppInject.m - see AppInject.h.
 #import "AppInject.h"
+#import <JavaScriptCore/JavaScriptCore.h>
 #include <signal.h>
 #import "Bridge.h"
 #import "KeepRunning.h"
@@ -10,25 +11,40 @@
 #include <mach-o/fat.h>
 #include <mach-o/loader.h>
 #include <objc/message.h>
+#include "AppEngine/AppEngines.h"
 
 extern void app_log(const char *line);
 @implementation TargetApp
 @end
 
+// All AppEngine slots share one JSVirtualMachine (SpringBoard's Script.m keeps its own VM so they never contend).
+JSVirtualMachine *app_shared_jsvm(void) {
+    static JSVirtualMachine *vm; static dispatch_once_t once;
+    dispatch_once(&once, ^{ vm = [JSVirtualMachine new]; });
+    return vm;
+}
+
 // ---------------- the engines ----------------
 #define ENGINE(n) \
     extern void ae##n##_inject_set_target(NSString *, NSString *, NSString *, int); extern int ae##n##_inject_bootstrap(void), ae##n##_inject_app_channel(void), ae##n##_rl_start(void), ae##n##_g_rl_ready, ae##n##_g_inj_armed; \
-    extern void ae##n##_script_set_active(NSString *, BOOL); extern BOOL ae##n##_script_is_running(NSString *); extern NSString *ae##n##_script_eval(NSString *), *ae##n##_rl_hook_stats(void); extern dispatch_queue_t ae##n##_rl_tweak_queue(void); extern int ae##n##_inj_target_alive(void);
-ENGINE(1) ENGINE(2) ENGINE(3)
+    extern void ae##n##_script_set_active(NSString *, BOOL), ae##n##_rl_engine_reset(void); extern BOOL ae##n##_script_is_running(NSString *); extern NSString *ae##n##_script_eval(NSString *), *ae##n##_rl_hook_stats(void); extern dispatch_queue_t ae##n##_rl_tweak_queue(void); extern int ae##n##_inj_target_alive(void);
+APP_ENGINE_DECLS
 typedef struct {
     void (*set_target)(NSString *, NSString *, NSString *, int); int (*bootstrap)(void), (*channel)(void), (*start)(void), *ready, *armed;
-    void (*set_active)(NSString *, BOOL); BOOL (*is_running)(NSString *); NSString *(*eval)(NSString *), *(*stats)(void); int (*alive)(void);
+    void (*set_active)(NSString *, BOOL); BOOL (*is_running)(NSString *); NSString *(*eval)(NSString *), *(*stats)(void); int (*alive)(void); void (*reset)(void);
     __unsafe_unretained NSString *bundle; int used;
 } engine;
-#define E(n) { ae##n##_inject_set_target, ae##n##_inject_bootstrap, ae##n##_inject_app_channel, ae##n##_rl_start, &ae##n##_g_rl_ready, &ae##n##_g_inj_armed, ae##n##_script_set_active, ae##n##_script_is_running, ae##n##_script_eval, ae##n##_rl_hook_stats, ae##n##_inj_target_alive, nil, 0 }
-static engine gE[] = { E(1), E(2), E(3) };
+#define E(n) { ae##n##_inject_set_target, ae##n##_inject_bootstrap, ae##n##_inject_app_channel, ae##n##_rl_start, &ae##n##_g_rl_ready, &ae##n##_g_inj_armed, ae##n##_script_set_active, ae##n##_script_is_running, ae##n##_script_eval, ae##n##_rl_hook_stats, ae##n##_inj_target_alive, ae##n##_rl_engine_reset, nil, 0 }
+static engine gE[] = { APP_ENGINE_LIST };
 enum { NE = sizeof gE / sizeof *gE };
 static engine *gNow; static BOOL gBusy;
+static void engine_release(engine *e) {
+    if (!e) return;
+    if (gNow == e) gNow = NULL;
+    e->reset();
+    if (e->bundle) { CFRelease((__bridge CFTypeRef)e->bundle); e->bundle = nil; }
+    e->used = 0;
+}
 static engine *engine_of(NSString *bundle) { for (int i = 0; i < NE; i++) if (gE[i].bundle && *gE[i].ready && [gE[i].bundle isEqualToString:bundle] && gE[i].alive()) return &gE[i]; return NULL; }
 BOOL app_is_running_tweaks(NSString *bundle) { return engine_of(bundle) != NULL; }
 BOOL app_is_entering(void) { return gBusy; }
@@ -88,12 +104,19 @@ static void kernel_part(void) { int r = gNow->bootstrap(); if (r == 0) *gNow->ar
 static NSString *enter(NSString *bundle) {
     if (!g_rl_ready) return T(@"Tap Inject on the Log tab first.");
     BOOL keyboard = [bundle isEqualToString:KeyboardApp];
+    for (int i = 0; i < NE; i++) if (gE[i].used && !gE[i].alive()) {
+        rl_log(@"[APPS] reclaiming finished slot %d (%@)", i + 1, gE[i].bundle ?: @"?");
+        engine_release(&gE[i]);
+    }
     if (engine_of(bundle)) { if (!keyboard) open_app(bundle, NO); return nil; }
     engine *e = NULL; for (int i = 0; i < NE && !e; i++) if (!gE[i].used) e = &gE[i];
     if (!e) return T(@"This run of jinsb has entered as many apps as it can. Close jinsb, open it again and tap Inject.");
     TargetApp *a = nil; @try { a = describe([(id)rl_getClass("LSApplicationProxy") applicationProxyForIdentifier:bundle]); if (a) locations(a); } @catch (id x) { rl_log(@"[APPS] %@: %@", bundle, x); }
     if (!a.path.length) return T(@"This app is not installed.");
-    if (!a.container.length) return T(@"Apps that come with iOS are not supported.");
+    // Only what the list shows (app_list). Messages has a container, too, but iOS ends one of its own apps when another process sets
+    // the state of its threads (#162: EXC_GUARD, MACH_EXC_THREAD_SET_STATE).
+    NSString *kind = nil; @try { kind = [[(id)rl_getClass("LSApplicationProxy") applicationProxyForIdentifier:bundle] applicationType]; } @catch (id x) { rl_log(@"[APPS] %@: %@", bundle, x); }
+    if (!a.container.length || (!keyboard && kind.length && ![kind isEqualToString:@"User"])) return T(@"Apps that come with iOS are not supported.");
     if (keyboard && !pid_of(bundle)) { show_keyboard(YES); for (int i = 0; i < 20 && !pid_of(bundle); i++) usleep(250000); show_keyboard(NO); sleep(1); }
     if (!pid_of(bundle)) {          // it has to run, asleep behind this app
         rl_log(@"[APPS] starting %@ in the background", a.name); open_app(bundle, YES);
@@ -103,7 +126,7 @@ static NSString *enter(NSString *bundle) {
     }
     int e64 = keyboard ? 2 : is_arm64e([a.path stringByAppendingPathComponent:a.executable]);
     rl_log(@"[APPS] entering %@ (%@, pid %d, %s)", a.name, bundle, pid_of(bundle), e64 ? "arm64e" : "arm64");
-    e->used = 1; gNow = e; e->bundle = CFBridgingRelease(CFRetain((__bridge CFTypeRef)[bundle copy])); static NSMutableArray *kept; if (!kept) kept = [NSMutableArray array]; [kept addObject:e->bundle];
+    e->used = 1; gNow = e; e->bundle = (__bridge NSString *)CFBridgingRetain([bundle copy]);
     e->set_target(a.executable, bundle, a.container, e64); *e->armed = 0;
     // The app stands still while its threads are looked at: a thread that ends in that time leaves freed memory behind, and
     // reading that is a kernel panic (three of them on 31 Dec 2026, in apps that had just been started).
@@ -114,15 +137,15 @@ static NSString *enter(NSString *bundle) {
             dispatch_async(dispatch_get_main_queue(), ^{ gField.keyboardType = gField.keyboardType == UIKeyboardTypeNumberPad ? UIKeyboardTypeDefault : UIKeyboardTypeNumberPad; [gField reloadInputViews]; }); } });
         kernel_run(kernel_part); over = YES;
         int bad = !*e->armed || e->channel() || e->start(); show_keyboard(NO);
-        if (bad) { e->used = 0; e->bundle = nil; return T(@"The keyboard could not be prepared, see the Log tab. Try once more."); }
+        if (bad) { engine_release(e); return T(@"The keyboard could not be prepared, see the Log tab. Try once more."); }
         rl_log(@"[APPS] === tweaks run in the keyboard ==="); return nil;
     }
-    if (!pid || (int)rl_c("kill", 2, (uint64_t)pid, (uint64_t)SIGSTOP)) { e->used = 0; e->bundle = nil; return T(@"The app could not be prepared, see the Log tab. Close it, open it again and try once more."); }
+    if (!pid || (int)rl_c("kill", 2, (uint64_t)pid, (uint64_t)SIGSTOP)) { engine_release(e); return T(@"The app could not be prepared, see the Log tab. Close it, open it again and try once more."); }
     usleep(300000); kernel_run(kernel_part);
     if ((int)rl_c("kill", 2, (uint64_t)pid, (uint64_t)SIGCONT)) rl_log(@"[APPS] %@ could not be woken again: close it", a.name);
-    if (!*e->armed) { e->used = 0; e->bundle = nil; return T(@"The app could not be prepared, see the Log tab. Close it, open it again and try once more."); }
+    if (!*e->armed) { engine_release(e); return T(@"The app could not be prepared, see the Log tab. Close it, open it again and try once more."); }
     open_app(bundle, NO);           // its threads run again and one of them calls in
-    if (e->channel() || e->start()) return T(@"No connection to the app, see the Log tab. Close the app and try again.");
+    if (e->channel() || e->start()) { engine_release(e); return T(@"No connection to the app, see the Log tab. Close the app and try again."); }
     rl_log(@"[APPS] === tweaks run in %@ ===", a.name); keep_app_entered(bundle, pid); return nil;
 }
 void app_inject(NSString *bundle, void (^done)(NSString *)) {

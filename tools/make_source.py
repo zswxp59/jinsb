@@ -5,9 +5,11 @@
 # The source folder:
 #   source.json                      { "name", "description", "icon": "icon.png" }
 #   tweaks/<Name>/package.json       { "id", "name", "version", "author", "description", "section", "only", "prefs": [...] }
-#   tweaks/<Name>/tweak.js           the tweak
+#   tweaks/<Name>/Tweak.x            the tweak, in Logos (any .x, .xm, .m, .mm): tools/logos2js.py makes its script
+#   tweaks/<Name>/tweak.js           or the script itself, which counts if both are there
 #   tweaks/<Name>/icon.png           optional
 import argparse, base64, hashlib, json, os, re, shutil, sys
+import logos2js
 
 def die(msg): sys.exit('make_source: ' + msg)
 def load(path):
@@ -33,12 +35,17 @@ for name in sorted(os.listdir(tweaks)) if os.path.isdir(tweaks) else []:
     if p.get('only') not in (None, 'duo', 'bar'): die(f'{name}: "only" is "duo" (the two-display iPhone) or "bar" (every other device)')
     if 'app' in p and not (isinstance(p['app'], str) and re.fullmatch(r'[A-Za-z0-9.-]+', p['app'])): die(f'{name}: "app" is the bundle identifier of the app the tweak runs in')
     js = os.path.join(d, 'tweak.js')
-    if not os.path.isfile(js): die(f'{name}: no tweak.js')
+    if not os.path.isfile(js) and not logos2js.sources(d): die(f'{name}: no Tweak.x and no tweak.js')
     for r in p.get('prefs', []):
         if r.get('kind') not in KINDS: die(f'{name}: a setting needs "kind": one of {sorted(KINDS)}')
         if r['kind'] != 'note' and not r.get('key'): die(f'{name}: a setting needs "key"')
     icon = os.path.join(d, 'icon.png')
-    packages.append((p, open(js, encoding='utf-8').read(), icon if os.path.isfile(icon) else None))
+    if os.path.isfile(js): script = open(js, encoding='utf-8').read()
+    else:
+        try: script, notes = logos2js.convert(logos2js.sources(d), p)
+        except logos2js.Stop as e: die(f'{name}: this cannot become a script:\n{e}')
+        for n in notes: print('note: ' + n, file=sys.stderr)
+    packages.append((p, script, icon if os.path.isfile(icon) else None))
 if not packages: die('no tweak found in ' + tweaks)
 src_icon = os.path.join(a.folder, src.get('icon', 'icon.png'))
 b64 = lambda path: base64.b64encode(open(path, 'rb').read()).decode()

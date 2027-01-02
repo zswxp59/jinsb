@@ -18,6 +18,7 @@
 #include <sys/sysctl.h>
 #import "Bridge.h"
 #import "Script.h"
+#import "Resident.h"
 #import <UIKit/UIKit.h>
 #import "Inject.h"
 #include "RLLocalClasses.h"
@@ -41,7 +42,8 @@ extern const void *_dyld_get_shared_cache_range(size_t *length);
 int g_rl_ready;
 
 enum { F_META = 1, F_NOOWN = 2, F_CLASS = 4, F_SHADOW = 8, F_WEAK = 16, F_KEPT = 32, F_BORN = 64 };      // F_BORN: a tweak object made (or initialized) during this run of the app
-@interface RLProxy () { @public uint64_t _r, _rcls; NSString *_cname; uint32_t _flags; __unsafe_unretained Class _cls; NSUInteger _hash; BOOL _hashed; NSMutableDictionary *_assoc; }
+static uint64_t g_rl_gen;
+@interface RLProxy () { @public uint64_t _r, _rcls, _gen; NSString *_cname; uint32_t _flags; __unsafe_unretained Class _cls; NSUInteger _hash; BOOL _hashed; NSMutableDictionary *_assoc; }
 + (instancetype)rl_rawAlloc;
 @end
 @interface NSInvocation (RLPrivate)
@@ -302,15 +304,16 @@ static int kind_of(uint64_t rc, uint64_t r) {       // by the class of r; asked 
     LOCKED(g_kinds[@(rc)] = @(kind)); return kind;
 }
 static id existing_for(uint64_t r) { __block id o; LOCKED(o = g_exp_r2l[@(r)] ?: [g_proxies objectForKey:@(r)]); return o; }
+static id g_proxy_ring[512]; static unsigned g_proxy_ring_at;
 static RLProxy *proxy_make(uint64_t r, uint64_t rc, int owned) {
-    twin_t *t = rc ? twin_by_remote(rc) : NULL; RLProxy *p = t && t->remote_rooted ? [t->local rl_rawAlloc] : [RLProxy rl_rawAlloc]; p->_r = r; p->_rcls = rc;
+    twin_t *t = rc ? twin_by_remote(rc) : NULL; RLProxy *p = t && t->remote_rooted ? [t->local rl_rawAlloc] : [RLProxy rl_rawAlloc]; p->_r = r; p->_rcls = rc; p->_gen = g_rl_gen;
     if (t && t->remote_rooted) p->_flags |= F_SHADOW;
     __block RLProxy *have = nil; LOCKED(have = [g_proxies objectForKey:@(r)]; if (!have) { [g_proxies setObject:p forKey:@(r)]; if (p->_flags & F_SHADOW) CFSetAddValue(g_pinned, (__bridge void *)p); });
     if (have) { p->_flags |= F_NOOWN; if (owned) rl_release_later(r); return have; }
     if (!owned) rl_c("objc_retain", 1, r);
     // The last few hundred proxies stay alive: a hook that gets the same icon view again a moment later finds its
     // proxy (and what is cached in it) instead of asking SpringBoard for its class and retaining it once more.
-    if (!(p->_flags & F_SHADOW)) { static id ring[512]; static unsigned at; id old; LOCKED(old = ring[at & 511]; ring[at++ & 511] = p); old = nil; }
+    if (!(p->_flags & F_SHADOW)) { id old; LOCKED(old = g_proxy_ring[g_proxy_ring_at & 511]; g_proxy_ring[g_proxy_ring_at++ & 511] = p); old = nil; }
     return p;
 }
 // An object of a tweak class that an EARLIER run of this app left in SpringBoard (a label still in a view, the target
@@ -518,7 +521,7 @@ void rl_leftovers_clean(void) {
     if (n) rl_log(@"[TWEAK] %d view(s) an earlier run of this app had left in SpringBoard were removed", n);
 }
 static void shadow_bind(RLProxy *p, Class c) {      // +alloc of a tweak class that lives in the target: make the twin instance
-    twins_load(); twin_t *t = twin_nearest(c); p->_flags |= F_SHADOW | F_BORN; LOCKED(CFSetAddValue(g_pinned, (__bridge void *)p));
+    twins_load(); twin_t *t = twin_nearest(c); p->_flags |= F_SHADOW | F_BORN; p->_gen = g_rl_gen; LOCKED(CFSetAddValue(g_pinned, (__bridge void *)p));
     if (!t || twin_make(t)) { rl_log(@"[TWEAK] an object of class %s cannot be made in SpringBoard", class_getName(c)); return; }
     uint64_t r = rl_m(t->remote, "alloc", 0); if (!r) return; p->_r = r; p->_rcls = t->remote; LOCKED([g_proxies setObject:p forKey:@(r)]);
     if (t->is_window) rl_deadman_message(r, "setHidden:", 1);       // a window of the tweak must not stay on screen without this app
@@ -570,7 +573,7 @@ static id np_alloc(Class c) { static IMP imp; SEL s = sel_registerName("allocWit
 + (instancetype)proxyForClassNamed:(NSString *)name {
     caches(); __block RLProxy *p; LOCKED(p = g_clsproxies[name]; if (!p) { p = [RLProxy rl_rawAlloc]; p->_cname = [name copy]; p->_flags = F_CLASS | F_NOOWN; g_clsproxies[name] = p; }); return p;
 }
-- (void)dealloc { if (_r && !(_flags & (F_NOOWN | F_CLASS))) rl_release_later(_r); }
+- (void)dealloc { if (_r && _gen == g_rl_gen && !(_flags & (F_NOOWN | F_CLASS))) rl_release_later(_r); }
 // A weak reference to a proxy (a weak table of views, a __weak variable) means "that object of SpringBoard": such a
 // proxy stays for good, with its object. The runtime asks -allowsWeakReference when a weak reference is made (inside
 // its own lock: only a flag is set there); the next -release is then swallowed, which leaves one reference for ever.
@@ -588,11 +591,12 @@ static id np_alloc(Class c) { static IMP imp; SEL s = sel_registerName("allocWit
 }
 - (uint64_t)rcls { uint64_t r = self.remote; if (r && !_rcls) _rcls = rl_c("object_getClass", 1, r); return _rcls; }
 - (twin_t *)twin { return (_flags & F_SHADOW) ? twin_nearest(object_getClass(self)) : NULL; }
+static NSMutableSet *g_said_missing;
 - (NSMethodSignature *)methodSignatureForSelector:(SEL)sel {
     const char *t = types_for([self rcls], sel); if (!t && ![self twin]) t = types_forwarded(self.remote, [self rcls], sel);
     if (!t) { uint64_t rc = [self rcls]; const char *own = sel_getName(sel);
-        static NSMutableSet *said; static dispatch_once_t once; dispatch_once(&once, ^{ said = [NSMutableSet set]; });       // once for a class and a method: a tweak may ask many times a second
-        NSString *what = [NSString stringWithFormat:@"%llx %s", rc, own]; @synchronized (said) { if ([said containsObject:what]) return nil; if (said.count < 2000) [said addObject:what]; }
+        static dispatch_once_t once; dispatch_once(&once, ^{ g_said_missing = [NSMutableSet set]; });       // once for a class and a method: a tweak may ask many times a second
+        NSString *what = [NSString stringWithFormat:@"%llx %s", rc, own]; @synchronized (g_said_missing) { if ([g_said_missing containsObject:what]) return nil; if (g_said_missing.count < 2000) [g_said_missing addObject:what]; }
         rl_log(@"[BRIDGE] %@ (class %@%s) has no method %s", self, rc ? rl_string(rl_c("class_getName", 1, rc)) : @"?", rc && !rooted_in_nsobject(rc) ? ", not an NSObject" : "", own); return nil; }
     return [NSMethodSignature signatureWithObjCTypes:t];
 }
@@ -644,9 +648,10 @@ static id np_alloc(Class c) { static IMP imp; SEL s = sel_registerName("allocWit
 @end
 
 // ---------------- start ----------------
+static pthread_t g_hook_thread; static int g_hook_running;
 int rl_start(void) {
     if (!g_inj_ready) return -1; caches(); twins_load();
-    static pthread_t t; if (g_inj_excname) pthread_create(&t, NULL, rl_hook_thread_main, NULL);        // (the keyboard: calls, no hooks)
+    if (g_inj_excname && !pthread_create(&g_hook_thread, NULL, rl_hook_thread_main, NULL)) g_hook_running = 1;        // (the keyboard: calls, no hooks)
     g_rl_ready = 1;
 #ifdef RL_APP_ENGINE        // only scripts run in an app; the compiled tweaks are SpringBoard's
     rl_hooks_install_pending(); script_adopt();
@@ -654,6 +659,32 @@ int rl_start(void) {
     rl_leftovers_clean(); rl_hooks_install_pending(); script_adopt(); rl_tweaks_start();
 #endif
     script_start_all(); return 0;
+}
+
+void rl_engine_reset(void) {
+    g_rl_ready = 0; g_inj_stopping = 1; g_rl_gen++;
+    script_reset();
+    rl_resident_reset();
+    if (g_hook_running) { pthread_join(g_hook_thread, NULL); g_hook_running = 0; }
+    rl_hooks_reset();
+    inject_reset();
+    rl_tweakrt_reset();
+    os_unfair_lock_lock(&g_rellock); g_nrel = 0; os_unfair_lock_unlock(&g_rellock);
+    pthread_mutex_lock(&g_ringlock); g_ring = RING_LO; pthread_mutex_unlock(&g_ringlock);
+    if (g_selcache) @synchronized (g_selcache) { [g_selcache removeAllObjects]; }
+    if (g_clscache) @synchronized (g_clscache) { [g_clscache removeAllObjects]; }
+    if (g_typecache) @synchronized (g_typecache) { [g_typecache removeAllObjects]; }
+    if (g_lsel) @synchronized (g_lsel) { [g_lsel removeAllObjects]; }
+    if (g_said_missing) @synchronized (g_said_missing) { [g_said_missing removeAllObjects]; }
+    if (g_proxies) {
+        LOCKED(
+            for (int i = 0; i < 512; i++) g_proxy_ring[i] = nil;
+            g_proxy_ring_at = 0;
+            [g_clsproxies removeAllObjects]; [g_clsbyptr removeAllObjects]; [g_kinds removeAllObjects];
+            [g_exp_r2l removeAllObjects]; [g_proxies removeAllObjects]; [g_exp_l2r removeAllObjects];
+            if (g_pinned) CFSetRemoveAllValues(g_pinned);
+        );
+    }
 }
 
 // ---------------- helpers ----------------

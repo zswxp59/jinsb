@@ -76,7 +76,12 @@ static xrep g_reply; static int g_reply_pending;        // its answer, sent toge
 static NSMutableDictionary *g_sigcache;
 static volatile int g_pb_waiters;        // threads waiting for the background pump (the idle hook thread makes room)
 static int g_retk[MAXDEPTH + 1]; static uint64_t g_rettgt[MAXDEPTH + 1]; static volatile int g_dm_gen, g_lost;   // see rl_parked_call
-static void ents(void) { static dispatch_once_t once; dispatch_once(&once, ^{ g_ent = calloc(RL_MAXENT, sizeof(rl_ent)); g_sigcache = [NSMutableDictionary dictionary]; for (int i = 0; i < RL_MAXSTUB; i++) g_stub_ent[i] = -1; }); }
+static void ents(void) {
+    pthread_mutex_lock(&g_entlock);
+    if (!g_ent) { g_ent = calloc(RL_MAXENT, sizeof(rl_ent)); for (int i = 0; i < RL_MAXSTUB; i++) g_stub_ent[i] = -1; }
+    if (!g_sigcache) g_sigcache = [NSMutableDictionary dictionary];
+    pthread_mutex_unlock(&g_entlock);
+}
 static int ent_new(void) { ents(); pthread_mutex_lock(&g_entlock); int i = g_nent < RL_MAXENT ? g_nent++ : -1; if (i >= 0) { g_ent[i].gk = -1; g_ent[i].stub = -1; } pthread_mutex_unlock(&g_entlock); if (i < 0) rl_log(@"[HOOK] out of hook entries"); return i; }
 #define NST 1024
 typedef struct { uint64_t x, slot; uint64_t *lslot; int ent; } stub_t;      // one gate entry: address of the stub, address of its pointer slot, our view of the slot
@@ -212,9 +217,10 @@ static uint64_t sg(uint64_t addr, uint32_t flags, int lr) {
     @synchronized (g_sigcache) { c = g_sigcache[k]; } if (c) return c.unsignedLongLongValue;
     uint64_t s = inj_sign(1, addr & USTRIP, mod); @synchronized (g_sigcache) { if (g_sigcache.count > 4096) [g_sigcache removeAllObjects]; g_sigcache[k] = @(s); } return s;
 }
+static uint64_t g_ret_gadget;
 static uint64_t ret_gadget(void) {      // signed pointer (A key, zero modifier) to a plain `ret` in the shared cache
-    static uint64_t g; if (g) return g; const uint32_t *p = (const uint32_t *)pump_own("getpid");
-    for (int i = 0; i < 16; i++) if (p[i] == 0xd65f03c0) { g = inj_sign(1, inj_there((uint64_t)(p + i)), 0); break; } return g;
+    if (g_ret_gadget) return g_ret_gadget; const uint32_t *p = (const uint32_t *)pump_own("getpid");
+    for (int i = 0; i < 16; i++) if (p[i] == 0xd65f03c0) { g_ret_gadget = inj_sign(1, inj_there((uint64_t)(p + i)), 0); break; } return g_ret_gadget;
 }
 static int hook_of(const xmsg *m) {     // index of the entry an exception belongs to, -1 = FA_RET, -2 = something else
     uint64_t a = (uint64_t)m->code[1]; if (m->exc != EXC_BAD_ACCESS) return -2; if (a == FA_RET) return -1;
@@ -559,7 +565,7 @@ static int gate_set(int k, uint64_t target) { uint64_t v = inj_sign(1, target & 
 //   * [window setHidden:YES] for the tweak's windows, handed to the main queue (UIKit aborts on any other thread).
 // This app pushes the timer's deadline 4 s ahead every second; back after a pause it closes the gate again.
 // rl_hooks_remove_all() runs the same list on purpose.
-static uint64_t g_dm_sig, g_dm_list, g_dm_after, g_dm_master, g_dm_timer; static pthread_t g_dm_thread; static pthread_mutex_t g_dmlock = PTHREAD_MUTEX_INITIALIZER;
+static uint64_t g_dm_sig, g_dm_list, g_dm_after, g_dm_master, g_dm_timer; static pthread_t g_dm_thread; static int g_dm_running; static pthread_mutex_t g_dmlock = PTHREAD_MUTEX_INITIALIZER;
 typedef struct { uint64_t target, arg; char sel[40]; } dm_msg; static dm_msg g_dm_msgs[512]; static int g_dm_nmsgs;
 typedef struct { int ent, busy; void *local; double last; uint64_t live; } blk_slot;
 static blk_slot g_bs[BLK_MAX]; static pthread_mutex_t g_blklock = PTHREAD_MUTEX_INITIALIZER;
@@ -585,9 +591,15 @@ static void *deadman_main(void *unused) {
     // was not running (the app was held back, or the device slept), or it had to wait for the background pump.
     double up_prev = 0, all_prev = 0;
     for (;;) {
+#ifdef RL_APP_ENGINE
+        if (!inj_target_alive()) return NULL;
+#endif
         if (g_frozen) { usleep(100000); up_prev = 0; continue; }
         double up0 = clock_gettime_nsec_np(CLOCK_UPTIME_RAW) / 1e9;
         pb("dispatch_source_set_timer", g_dm_timer, (uint64_t)dispatch_time(DISPATCH_TIME_NOW, 4 * NSEC_PER_SEC), ~0ull, 0);
+#ifdef RL_APP_ENGINE
+        if (!inj_target_alive()) return NULL;
+#endif
         double up1 = clock_gettime_nsec_np(CLOCK_UPTIME_RAW) / 1e9, all1 = clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW) / 1e9;
         if (g_armed && *(volatile uint8_t *)(g_pumpB.L + DM_MARK)) {
             if (up_prev) rl_log(@"[HOOK] SpringBoard had opened the gate while this app was not answering - closing it again (this beat %.1f s after the last one, %.1f s of them waiting for the pump; the device slept %.1f s in between)", up1 - up_prev, up1 - up0, (all1 - all_prev) - (up1 - up_prev));
@@ -640,7 +652,7 @@ static int deadman_setup(void) {
             if (gm) { rl_c("dispatch_set_context", 2, ps, gm); rl_c("dispatch_source_set_event_handler_f", 2, ps, g_pump_sign(inj_there((uint64_t)class_getMethodImplementation(NSInvocation.class, @selector(invoke)) & USTRIP))); rl_c("dispatch_resume", 1, ps); } }
         if (!ps) rl_log(@"[HOOK] SpringBoard cannot watch this app: if it ends inside a hook, SpringBoard stops");
         gate_returns();
-        g_dm_master = master; g_dm_timer = src; pthread_create(&g_dm_thread, NULL, deadman_main, NULL); e = 0;
+        g_dm_master = master; g_dm_timer = src; if (!pthread_create(&g_dm_thread, NULL, deadman_main, NULL)) g_dm_running = 1; e = 0;
         rl_log(@"[HOOK] dead-man switch armed: SpringBoard opens the gate by itself 4 s after this app stops answering");
     } while (0);
     pthread_mutex_unlock(&g_dmlock); return e;
@@ -674,9 +686,10 @@ void rl_test_dump(void) {       // self test: what the dead-man switch left behi
     for (int i = 0; i < g_ngot; i++) { vm_address_t addr = (vm_address_t)g_gotpage[i]; vm_size_t sz = 0; vm_region_basic_info_data_64_t info; mach_msg_type_number_t cnt = VM_REGION_BASIC_INFO_COUNT_64; mach_port_t obj = 0;
         kern_return_t kr = vm_region_64(mach_task_self(), &addr, &sz, VM_REGION_BASIC_INFO_64, (vm_region_info_t)&info, &cnt, &obj); rl_log(@"[TEST]   slot page 0x%llx: region 0x%lx protection %d/%d (kr %d)", g_gotpage[i], (unsigned long)addr, info.protection, info.max_protection, kr); }
 }      // self test: this app stops answering / comes back
+static uint64_t g_retzero;
 static uint64_t retzero(void) {     // address of a function that takes anything and returns 0: -[NSObject isProxy]
-    static uint64_t a; if (a) return a; const uint32_t *p = (const uint32_t *)((uint64_t)class_getMethodImplementation(NSObject.class, @selector(isProxy)) & USTRIP);
-    a = p && p[0] == 0x52800000 && p[1] == 0xd65f03c0 ? inj_there((uint64_t)p) : pump_sym("sched_yield"); return a;
+    if (g_retzero) return g_retzero; const uint32_t *p = (const uint32_t *)((uint64_t)class_getMethodImplementation(NSObject.class, @selector(isProxy)) & USTRIP);
+    g_retzero = p && p[0] == 0x52800000 && p[1] == 0xd65f03c0 ? inj_there((uint64_t)p) : pump_sym("sched_yield"); return g_retzero;
 }
 
 // ---------------- blocks ----------------
@@ -766,6 +779,7 @@ IMP rl_local_method(uint64_t rcls, SEL sel) {
     os_unfair_lock_lock(&g_lm_lock); if (!g_lm_cache) g_lm_cache = [NSMutableDictionary dictionary]; g_lm_cache[key] = [NSValue valueWithPointer:(void *)imp]; os_unfair_lock_unlock(&g_lm_lock);
     return imp;
 }
+static uint64_t g_lm_lastcls; static int g_lm_lastmeta;
 int rl_method_add(uint64_t rcls, const char *cname, SEL sel, IMP imp, const char *types, uint64_t fallback_super) {
     os_unfair_lock_lock(&g_lm_lock); [g_lm_cache removeAllObjects]; os_unfair_lock_unlock(&g_lm_lock);
     if (!rcls || !g_rl_ready || !types) return -1; ents(); const rl_layout *L = rl_layout_for(types); const char *sn = sel_getName(sel);
@@ -776,7 +790,7 @@ int rl_method_add(uint64_t rcls, const char *cname, SEL sel, IMP imp, const char
     if (i < 0) i = ent_new(); if (i < 0) return -1;
     rl_ent *h = &g_ent[i]; h->kind = E_METHOD; h->repl = imp; h->lay = L; h->rcls = rcls; h->rsel = rsel; h->fam = (uint8_t)rl_sel_family(sn);
     strlcpy(h->cname, cname ?: "?", sizeof h->cname); strlcpy(h->sel, sn, sizeof h->sel); strlcpy(h->types, types, sizeof h->types);
-    static uint64_t lastcls; static int lastmeta; if (lastcls != rcls) { lastmeta = rl_c("class_isMetaClass", 1, rcls) & 1; lastcls = rcls; } h->meta = (uint8_t)lastmeta;
+    if (g_lm_lastcls != rcls) { g_lm_lastmeta = rl_c("class_isMetaClass", 1, rcls) & 1; g_lm_lastcls = rcls; } h->meta = (uint8_t)g_lm_lastmeta;
     // without this app the method is the superclass's, or does nothing and returns 0
     uint64_t sm = fallback_super ? rl_c("class_getInstanceMethod", 2, fallback_super, rsel) : 0, fb = sm ? rl_c("method_getImplementation", 1, sm) : 0;
     if (h->gk < 0) h->gk = gate_alloc(i); if (h->gk < 0 || gate_set(h->gk, fb ? fb : retzero())) return -1;
@@ -829,4 +843,33 @@ int rl_hook_generic(Class cls, SEL sel, rl_generic_hook fn, void *ctx) {
 void rl_hook_orig(int token, uint8_t *frame, uint8_t *ret) { rl_orig_dispatch((uint64_t)token, frame, ret); }
 void MSHookFunction(void *symbol, void *replace, void **result) {
     rl_log(@"[HOOK] MSHookFunction is not available: SpringBoard's code cannot be patched (the original is returned)"); if (result) *result = symbol;
+}
+
+void rl_hooks_reset(void) {
+    if (g_dm_running) { pthread_join(g_dm_thread, NULL); g_dm_running = 0; }
+    pthread_mutex_lock(&g_blklock);
+    for (int i = 0; i < BLK_MAX; i++) if (g_bs[i].local) CFRelease(g_bs[i].local);
+    memset(g_bs, 0, sizeof g_bs);
+    pthread_mutex_unlock(&g_blklock);
+    pthread_mutex_lock(&g_gatelock);
+    if (g_gotL && g_gotL != MAP_FAILED) munmap(g_gotL, 0x4000 * GOT_PAGES);
+    g_gotL = NULL; g_ngot = 0; g_gate_ok = 0; g_gate_failed = 0; g_nst = 0; g_stused = 0;
+    memset(g_gotpage, 0, sizeof g_gotpage); memset(g_st, 0, sizeof g_st);
+    pthread_mutex_unlock(&g_gatelock);
+    pthread_mutex_lock(&g_entlock);
+    free(g_ent); g_ent = NULL; g_nent = 0; g_nstub = 0;
+    for (int i = 0; i < RL_MAXSTUB; i++) g_stub_ent[i] = -1;
+    if (g_sigcache) @synchronized (g_sigcache) { [g_sigcache removeAllObjects]; }
+    pthread_mutex_unlock(&g_entlock);
+    os_unfair_lock_lock(&g_lm_lock);
+    [g_lm_cache removeAllObjects]; [g_lm_supers removeAllObjects];
+    os_unfair_lock_unlock(&g_lm_lock);
+    g_armed = 1; g_depth = 0; g_have = 0; g_reply_pending = 0; g_quiet_turns = 0; g_resent = 0;
+    g_dm_gen = 0; g_lost = 0; g_pb_waiters = 0; g_frozen = 0;
+    g_ret_gadget = 0; g_retzero = 0; g_lm_lastcls = 0; g_lm_lastmeta = 0;
+    g_dm_sig = 0; g_dm_list = 0; g_dm_after = 0; g_dm_master = 0; g_dm_timer = 0; g_dm_nmsgs = 0;
+    memset(g_retk, 0, sizeof g_retk); memset(g_rettgt, 0, sizeof g_rettgt); memset(g_ent_ns, 0, sizeof g_ent_ns);
+#ifdef RL_APP_ENGINE
+    g_main_lo = 0; g_main_hi = 0; g_flt_send = 0; g_flt_sel = 0; memset(g_flt, 0, sizeof g_flt);
+#endif
 }

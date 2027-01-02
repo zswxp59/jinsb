@@ -175,7 +175,9 @@ static void clKey(int usage, int down) {
     uint64_t e = rl_c("IOHIDEventCreateKeyboardEvent", 6, 0ull, rl_c("mach_absolute_time", 0), 7ull, (uint64_t)usage, (uint64_t)down, 0ull); if (!e) { NSLog(@"[ClipLog] no key event"); return; }
     rl_c("IOHIDEventSetSenderID", 2, e, 0x8000000817319375ull); rl_c("IOHIDEventSystemClientDispatchEvent", 2, client, e); rl_c("CFRelease", 1, e);
 }
+static CFAbsoluteTime clPasted;
 static void clPaste(void) {
+    clPasted = CFAbsoluteTimeGetCurrent();
     static const int keys[4][2] = { { 0xE3, 1 }, { 0x19, 1 }, { 0x19, 0 }, { 0xE3, 0 } };
     for (int i = 0; i < 4; i++) dispatch_after(dispatch_time(DISPATCH_TIME_NOW, i * 40 * (int64_t)NSEC_PER_MSEC), dispatch_get_main_queue(), ^{ clKey(keys[i][0], keys[i][1]); });
 }
@@ -288,13 +290,14 @@ static void clPlaceStrip(void) {
 }
 
 // iOS's question comes from the process "pasted" as an alert of SpringBoard. With the setting "allow" it is answered here and not
-// shown - only the one for a read of ours: one answer per read, within 5 seconds. What other apps ask is always shown.
+// shown - only the one for a read of ours, or of the app that an entry of the list is pasted into (clPaste): one answer each,
+// within 5 seconds. What other apps ask is always shown.
 @interface NSObject (ClipLogQuestion) - (void)_sendResponseAndCleanUp:(int)response; @end
 %hook SBAlertItemsController
 - (void)activateAlertItem:(id)item {
-    int how = rl_pref_choice(CL, "allow"); BOOL ours = NO;
-    @try { ours = how > 0 && CFAbsoluteTimeGetCurrent() - clAsked < 5 && [item isKindOfClass:objc_getClass("SBUserNotificationAlert")] && [[item valueForKey:@"alertSource"] isEqual:@"pasted"]; } @catch (NSException *e) { NSLog(@"[ClipLog] question: %@", e); }
-    if (!ours) { %orig; return; } clAsked = 0;
+    int how = rl_pref_choice(CL, "allow"); BOOL ours = NO, chosen = how == 1 && CFAbsoluteTimeGetCurrent() - clPasted < 5;
+    @try { ours = how > 0 && (chosen || CFAbsoluteTimeGetCurrent() - clAsked < 5) && [item isKindOfClass:objc_getClass("SBUserNotificationAlert")] && [[item valueForKey:@"alertSource"] isEqual:@"pasted"]; } @catch (NSException *e) { NSLog(@"[ClipLog] question: %@", e); }
+    if (!ours) { %orig; return; } if (chosen) clPasted = 0; else clAsked = 0;
     dispatch_async(dispatch_get_main_queue(), ^{ @try { [item _sendResponseAndCleanUp:how == 1 ? 1 : 0]; NSLog(@"[ClipLog] the paste was %@", how == 1 ? @"allowed" : @"not allowed"); } @catch (NSException *e) { NSLog(@"[ClipLog] question: %@", e); } });
 }
 %end

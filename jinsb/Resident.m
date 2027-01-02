@@ -26,7 +26,9 @@
 #include <fcntl.h>
 
 #define MEMORY 0x100000u                      // resident.js: slots, guards, cells, names
-#define LARGEST 0x30000u                      // a script beyond that does not fit through the bridge at once: Script.m's engine takes it
+#define LARGEST 0x30000u                      // a script beyond that does not fit through the bridge at once: it goes in parts, ...
+#define PART 0x8000u                          // ... of so many UTF-16 units. As JSON one takes 6 bytes at most: half of what rl_scratch() holds
+#define MOST 0x200000u                        // as large as a package may be (Sources.m). Script.m's engine takes what is beyond that
 static uint64_t g_ctx; static int g_failed;   // the JSContext in the target. Everything here happens on the tweak queue, ...
 static void on_queue(void (^block)(void)) { if (rl_on_tweak_thread()) block(); else dispatch_sync(rl_tweak_queue(), block); }
 static void later(void (^block)(void)) { if (rl_on_tweak_thread()) block(); else dispatch_async(rl_tweak_queue(), block); }      // an app that sleeps does not answer: whoever switches one of its tweaks must not wait for that
@@ -34,7 +36,12 @@ static NSMutableDictionary<NSString *, NSNumber *> *tweaks(void) { static NSMuta
 static NSNumber *state(NSString *identifier) { NSMutableDictionary *d = tweaks(); @synchronized (d) { return d[identifier]; } }        // ... but this is asked from anywhere: nil = not there, else on or off
 static void set_state(NSString *identifier, NSNumber *on) { NSMutableDictionary *d = tweaks(); @synchronized (d) { if (on) d[identifier] = on; else [d removeObjectForKey:identifier]; } }
 
-BOOL rl_resident_wanted(void) { return ![[NSUserDefaults.standardUserDefaults objectForKey:kResident] isEqual:@NO]; }
+BOOL rl_resident_wanted(void) {
+#ifdef RL_APP_ENGINE                          // Not in the keyboard (no exception port there, see Inject.m): iOS refuses thread_get_state() in it (KERN_DENIED), and the
+    extern uint64_t g_inj_excname; if (!g_inj_excname) return NO;       // garbage collector of JavaScriptCore ends the process then, some seconds after the first script (#167)
+#endif
+    return ![[NSUserDefaults.standardUserDefaults objectForKey:kResident] isEqual:@NO];
+}
 
 // ---------------- JavaScript there ----------------
 static NSString *js(NSString *code) {         // the result as text; nil = an exception (logged) or no answer
@@ -47,7 +54,11 @@ static NSString *js(NSString *code) {         // the result as text; nil = an ex
 static NSString *call(NSString *function, NSArray<NSString *> *arguments) {      // __jinsb.function("...", "...")
     NSData *d = [NSJSONSerialization dataWithJSONObject:arguments options:0 error:nil]; return d ? js([NSString stringWithFormat:@"String(__jinsb.%@(...%@))", function, [[NSString alloc] initWithData:d encoding:NSUTF8StringEncoding]]) : nil;
 }
-static void drain(void) { NSString *l = js(@"__jinsb.log()"); if (l.length) for (NSString *line in [l componentsSeparatedByString:@"\n"]) rl_log(@"%@", line); }
+static void drain(void) {
+    NSString *l = js(@"__jinsb.log()"); if (l.length) for (NSString *line in [l componentsSeparatedByString:@"\n"]) rl_log(@"%@", line);
+    NSString *c = js(@"__jinsb.changes ? __jinsb.changes() : ''"); NSArray *all = c.length ? [NSJSONSerialization JSONObjectWithData:[c dataUsingEncoding:NSUTF8StringEncoding] options:0 error:nil] : nil;       // settings that tweaks have changed (setPref)
+    if ([all isKindOfClass:NSArray.class]) for (NSArray *x in all) { for (NSDictionary *r in prefs_schema(x[0])) if ([r[@"key"] isEqual:x[1]]) { prefs_set(x[0], x[1], x[2]); rl_log(@"[JS %@] set %@ to %@", x[0], x[1], x[2]); break; } }
+}
 static void drain_from_now_on(void) {         // what the tweaks log later on is fetched now and then
 #ifndef RL_APP_ENGINE                        // (not from an app: it may sleep, and the queue would stand still until it wakes)
     static dispatch_source_t t; if (t) return; t = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, rl_tweak_queue());
@@ -155,12 +166,21 @@ static void follow_settings(NSString *identifier) {
     static NSMutableSet *known; if (!known) known = [NSMutableSet set]; if ([known containsObject:identifier]) return; [known addObject:identifier];
     rl_pref_changed(identifier.UTF8String, ^{ later(^{ @autoreleasepool { if (g_ctx && g_rl_ready && state(identifier)) { call(@"setPrefs", @[identifier, settings_of(identifier)]); drain(); } } }); });
 }
+static NSString *hand_over(NSString *identifier, NSString *script) {       // what start() says; nil = the script did not get there
+    NSUInteger size = [script lengthOfBytesUsingEncoding:NSUTF8StringEncoding], n = script.length, k = 0; if (size > MOST) return nil;
+    if (size <= LARGEST) return call(@"start", @[identifier, settings_of(identifier), script]);
+    if (![js(@"typeof __jinsb.part") isEqualToString:@"function"]) return nil;       // (an engine of an older version is still there)
+    for (NSUInteger at = 0, to; at < n; at = to, k++) @autoreleasepool {
+        to = MIN(at + PART, n); if (to < n && CFStringIsSurrogateHighCharacter([script characterAtIndex:to - 1])) to--;      // (half a character is no JSON)
+        if (![call(@"part", @[identifier, @(k).stringValue, [script substringWithRange:NSMakeRange(at, to - at)]]) isEqualToString:@"ok"]) return nil; }
+    return call(@"start", @[identifier, settings_of(identifier), @"", @(n).stringValue]);
+}
 BOOL rl_resident_start(NSString *identifier, NSString *script) {
     __block BOOL done = NO; on_queue(^{ @autoreleasepool {
-        if ([script lengthOfBytesUsingEncoding:NSUTF8StringEncoding] > LARGEST || !ready(YES)) return; follow_settings(identifier);
-        NSString *r = call(@"start", @[identifier, settings_of(identifier), script]); drain(); done = [r isEqualToString:@"started"] || [r isEqualToString:@"here already"];
-        if (!done) { call(@"stop", @[identifier]); drain(); } set_state(identifier, done ? @YES : nil);
-        if (done) rl_log(@"[JS %@] %@; it stays without jinsb", identifier, r); else rl_log(@"[STAY] %@ did not start there: it runs in jinsb", identifier); } });
+        if (!ready([script lengthOfBytesUsingEncoding:NSUTF8StringEncoding] <= MOST)) return; follow_settings(identifier);
+        NSString *r = hand_over(identifier, script); drain(); done = [r isEqualToString:@"started"] || [r isEqualToString:@"here already"];
+        if (done) { set_state(identifier, @YES); rl_log(@"[JS %@] %@; it stays without jinsb", identifier, r); }
+        else if (rl_resident_stop(identifier)) rl_log(@"[STAY] %@ did not start there: it runs in jinsb", identifier); else done = YES; } });
     return done;
 }
 BOOL rl_resident_has(NSString *identifier) { return state(identifier) != nil; }
@@ -169,10 +189,19 @@ void rl_resident_set_active(NSString *identifier, BOOL active) {
     NSNumber *was = state(identifier); if (!was || was.boolValue == active) return; set_state(identifier, @(active));
     later(^{ @autoreleasepool { if (!g_ctx || !g_rl_ready) return; if (active) call(@"setPrefs", @[identifier, settings_of(identifier)]); call(active ? @"switchOn" : @"switchOff", @[identifier]); rl_log(@"[JS %@] %@", identifier, active ? @"on" : @"off"); drain(); } });
 }
-void rl_resident_stop(NSString *identifier) { if (!state(identifier)) return; set_state(identifier, nil); later(^{ @autoreleasepool { if (!g_ctx || !g_rl_ready) return; call(@"stop", @[identifier]); rl_log(@"[JS %@] ended in the target", identifier); drain(); } }); }
+BOOL rl_resident_stop(NSString *identifier) {
+    __block BOOL ended = YES; on_queue(^{ @autoreleasepool { if (!g_ctx || !g_rl_ready) return;
+        ended = call(@"stop", @[identifier]) != nil || !state(identifier); drain(); if (ended) { set_state(identifier, nil); return; }
+        if (!rl_resident_is_active(identifier) && call(@"switchOn", @[identifier])) set_state(identifier, @YES);
+        rl_log(@"[STAY] %@: the version that is there did not end. It stays until the next start", identifier); } });
+    return ended;
+}
 void rl_resident_adopt(NSArray<NSString *> *identifiers) {
     on_queue(^{ @autoreleasepool { if (!ready(NO)) return; NSData *d = [NSJSONSerialization dataWithJSONObject:identifiers options:0 error:nil];
         NSString *gone = call(@"stopOthers", @[[[NSString alloc] initWithData:d encoding:NSUTF8StringEncoding]]); if (gone.length) rl_log(@"[STAY] ended, as they are switched off or removed: %@", gone);
         for (NSString *i in [gone componentsSeparatedByString:@", "]) set_state(i, nil); drain(); } });
 }
 NSString *rl_resident_eval(NSString *code) { __block NSString *r; on_queue(^{ if (!ready(YES)) { r = @"not possible here, see the log"; return; } r = call(@"evaluate", @[code]) ?: @"exception, see the log"; drain(); }); return r; }
+void rl_resident_reset(void) {
+    on_queue(^{ g_ctx = 0; g_failed = 0; NSMutableDictionary *d = tweaks(); @synchronized (d) { [d removeAllObjects]; } });
+}

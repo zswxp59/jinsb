@@ -204,9 +204,10 @@ void sources_install(NSDictionary *package, void (^done)(NSString *error)) {
         // the icon stays with the package, so that it shows without its source
         NSData *json = [NSJSONSerialization dataWithJSONObject:m options:0 error:nil];
         if (!json || ![json writeToFile:installed_path(identifier) atomically:YES]) { finish(T(@"The package could not be saved.")); return; }
-        rl_tweak_set(identifier, YES); rl_log(@"[SOURCES] installed %@ %@%@", identifier, m[@"version"], old ? @" (the old version runs until jinsb is closed)" : @"");
+        if (!have) rl_tweak_set(identifier, YES);       // (an update leaves the switch as it is)
+        rl_log(@"[SOURCES] installed %@ %@%@", identifier, m[@"version"], old ? @" (the old version runs until jinsb is closed)" : @"");
         if (old) { NSMutableOrderedSet *w = waiting(); @synchronized (w) { [w addObject:identifier]; } }
-        if (g_rl_ready) dispatch_async(rl_tweak_queue(), ^{ if (!tweak_script_is_running(identifier)) tweak_script_set_active(identifier, YES); });
+        if (g_rl_ready && rl_tweak_on(identifier)) tweak_script_set_active(identifier, YES);      // (one that runs goes on as it is)
         finish(nil);
     };
     if (text(package[@"script"]).length) { store(package); return; }
@@ -222,7 +223,7 @@ void sources_install(NSDictionary *package, void (^done)(NSString *error)) {
 }
 void sources_uninstall(NSString *identifier) {
     if (!valid_id(identifier)) return;
-    tweak_script_set_active(identifier, NO);
+    rl_tweak_set(identifier, NO); tweak_script_set_active(identifier, NO);       // (the switch too: a start may be about to ask for it)
     [NSFileManager.defaultManager removeItemAtPath:installed_path(identifier) error:nil];
     NSMutableOrderedSet *w = waiting(); @synchronized (w) { [w removeObject:identifier]; }
     rl_log(@"[SOURCES] removed %@", identifier); changed();

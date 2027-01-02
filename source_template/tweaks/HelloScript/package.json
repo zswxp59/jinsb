@@ -1,0 +1,15 @@
+{
+  "id": "com.example.helloscript",
+  "name": "Hello (script)",
+  "version": "1.0",
+  "author": "You",
+  "section": "Examples",
+  "description": "One line that says what the tweak does.",
+  "prefs": [
+    { "key": "enabled", "title": "A switch", "kind": "switch", "default": true },
+    { "key": "amount", "title": "A slider", "kind": "slider", "default": 50, "min": 0, "max": 100, "step": 1 },
+    { "key": "text", "title": "A text", "kind": "text", "default": "hello" },
+    { "key": "mode", "title": "A choice", "kind": "choice", "default": "One", "options": ["One", "Two", "Three"] },
+    { "kind": "note", "title": "A line of explanation under the settings." }
+  ]
+}

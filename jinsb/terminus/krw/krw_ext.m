@@ -132,12 +132,12 @@ NSData *KRWExtEmbeddedTemplate(NSString *name) {
 }
 
 // 24A94232 (iPhone Duo, 27.1) has no firmware listed anywhere; its kernel is
-// the one in 24A94425. 24A427 is the 27.0 build preinstalled on the iPhone 19
-// line; only 24A437 was published for those devices. The KASLR step still
+// the one in 24A94425. 24A427 and 24A8428 are the 27.0 builds preinstalled on
+// the iPhone 19 line; only 24A437 was published for those devices. The KASLR step still
 // refuses a kernelcache whose version string is not the running kernel's.
 NSString *KRWExtKernelBuild(NSString *build) {
     if ([build isEqualToString:@"24A94232"]) build = @"24A94425";
-    if ([build isEqualToString:@"24A427"]) build = @"24A437";
+    if ([@[@"24A427", @"24A8428"] containsObject:build]) build = @"24A437";
     // An earlier engine version kept the same image under a lower-case
     // machine name: use it instead of downloading it again.
     char machineText[64] = {0};

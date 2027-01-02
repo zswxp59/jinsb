@@ -77,6 +77,9 @@ void     rl_tweak_set(NSString *name, BOOL on);
 
 // ---- life cycle ----
 int  rl_start(void);                         // after inject_bootstrap() / inject_local(): exception thread, hooks, tweaks
+void rl_engine_reset(void);                  // tears down an AppEngine slot so it can be reused for another app
+void rl_hooks_reset(void);                   // Hook.m: joins dead-man thread and frees gate/hook state
+void rl_tweakrt_reset(void);                 // TweakRT.m: clears cached remote ivar/method/gone tables
 extern int g_rl_ready;
 void rl_log(NSString *format, ...);
 

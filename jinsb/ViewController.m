@@ -135,6 +135,7 @@ static void log_device(void) {
         [[UIBarButtonItem alloc] initWithImage:[UIImage systemImageNamed:@"trash"] style:UIBarButtonItemStylePlain target:self action:@selector(clean)] ];
     self.navigationItem.rightBarButtonItems[2].accessibilityLabel = T(@"Share the log"); self.navigationItem.rightBarButtonItems[3].accessibilityLabel = T(@"Clean up");
     [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(refresh) name:AppLogDidChange object:nil];
+    [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(respring) name:@"jinsb.respring" object:nil];
     // A suspended app cannot answer hooks and SpringBoard's main thread would hang in the next hooked call: without a
     // keep-alive assertion the hooks leave when the app goes to the background and come back with it.
     [NSNotificationCenter.defaultCenter addObserverForName:UIApplicationDidEnterBackgroundNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *n) {
@@ -194,7 +195,15 @@ static void log_device(void) {
 - (void)viewDidDisappear:(BOOL)animated { [super viewDidDisappear:animated]; self.reading = NO; [self refresh]; }
 - (void)refresh { if (self.reading) return; NSString *t = app_log_text(); if (t.length > 60000) t = [t substringFromIndex:t.length - 60000]; _tv.text = t; [_tv scrollRangeToVisible:NSMakeRange(_tv.text.length, 0)]; }
 // (the respring can take the app down before the system has written a setting changed a moment ago)
-- (void)respring { settled(); keep_stopping(); last_call_stop((int)g_inj_sbpid); respring_present(self); }
+// Once tweaks run, SpringBoard is asked to end itself: the page in Respring.m does not get an iPad Pro with M1 to restart (#134).
+// It is still the way before an injection, and when SpringBoard has not ended within 5 s.
+- (void)respring {
+    settled(); keep_stopping(); last_call_stop((int)g_inj_sbpid); pid_t was = (pid_t)g_inj_sbpid;
+    if (!g_rl_ready || was <= 0) { respring_present(self); return; }
+    app_log("[INJ] respring: SpringBoard is asked to end");
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{ rl_m(rl_m(rl_class("UIApplication"), "sharedApplication", 0), "terminateWithSuccess", 0); });
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 5 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{ if (kill(was, 0) && errno == ESRCH) return; app_log("[INJ] respring: SpringBoard is still there, trying the other way"); respring_present(self); });
+}
 - (void)alert:(NSString *)title text:(NSString *)text action:(UIAlertAction *)action {
     UIAlertController *a = [UIAlertController alertControllerWithTitle:title message:text preferredStyle:UIAlertControllerStyleAlert];
     if (action) [a addAction:action]; [a addAction:[UIAlertAction actionWithTitle:action ? T(@"Cancel") : T(@"OK") style:UIAlertActionStyleCancel handler:nil]]; [self presentViewController:a animated:YES completion:nil];

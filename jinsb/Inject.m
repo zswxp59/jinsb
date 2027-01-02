@@ -161,12 +161,13 @@ static uint64_t sign_once(int op, uint64_t val, uint64_t mod) {
 // g_nopac (argument nopac): the target is an arm64 (not arm64e) process - its pointers carry no signatures, thread
 // states go in and out with the NO_PTRAUTH flag, nothing is signed and the signer thread is not needed.
 static NSString *g_target, *g_tbid, *g_tdir; static int g_nopac; int g_inj_armed; static int g_live;      /* live: target and this app are both on screen (side by side) - kernel access stays, the plain one-part flow is used */
+volatile int g_inj_stopping;
 static uint64_t g_candX[8], g_candT[8]; static int g_ncand;
 uint32_t inj_state_flags(uint32_t flags) { return g_nopac ? flags : flags & 0xff000000u; }
 NSString *inj_target_bundle(void) { return g_tbid; }
-int inj_target_alive(void) { extern uint64_t g_inj_sbpid; return !g_inj_sbpid || !kill((pid_t)g_inj_sbpid, 0) || errno != ESRCH; }
+int inj_target_alive(void) { extern uint64_t g_inj_sbpid; if (g_inj_stopping) return 0; return !g_inj_sbpid || !kill((pid_t)g_inj_sbpid, 0) || errno != ESRCH; }
 void inject_set_target(NSString *executable, NSString *bundle, NSString *container, int arm64e) {
-    g_target = [executable copy]; g_tbid = [bundle copy]; g_tdir = [container copy]; g_nopac = !arm64e; g_live = arm64e == 2; g_ncand = 0;
+    g_inj_stopping = 0; g_target = [executable copy]; g_tbid = [bundle copy]; g_tdir = [container copy]; g_nopac = !arm64e; g_live = arm64e == 2; g_ncand = 0;
 }
 uint64_t inj_sign(int op, uint64_t val, uint64_t mod) {
     if (g_nopac) return val;
@@ -636,6 +637,8 @@ static int bootstrap_main(void) {
         if (nth >= (g_live ? 1 : g_target ? 2 : 3)) break;
         if (!g_target && attempt == 0) L(@"[INJ] a thread of another kind stands among SpringBoard's first ones: waiting a few seconds for it to go, please keep the app open");
         if (g_target || attempt % 5 == 4) L(@"[INJ] SpringBoard thread list: %d regular thread(s), then one with flags word 0x%08x - waiting (%d)", nth, stop, attempt + 1);
+        // In the background the wait ends before iOS stops this app with the kernel session open (#163); the next try is a minute later.
+        CHECK(g_target || !g_inj_latest || CFAbsoluteTimeGetCurrent() + 2 < g_inj_latest, "SpringBoard is not ready yet (%d regular threads) and the time in the background is short; nothing was changed", nth);
         if (attempt < (g_target ? 2 : 30)) sleep(2);
     }
     CHECK(nth >= (g_live ? 1 : g_target ? 2 : 3), "SpringBoard thread list (%d regular threads)", nth);
@@ -645,11 +648,15 @@ static int bootstrap_main(void) {
     // signer
     // An earlier attempt of this run that got past this point left a signer with SpringBoard's keys: it is used again
     // (a second one would sign the same as the first, which the check below takes for a switch that did not happen).
-    static uint64_t signer_for;
+    static uint64_t signer_for, g_sg_th;
     if (!g_nopac && signer_for == jop) STEP("signer of the earlier attempt is used again");
     else if (!g_nopac) {
-    pthread_t st; pthread_create(&st, NULL, (void *(*)(void *))rc_signer_entry, (void *)g_sg); usleep(100000);
-    uint64_t SG = own_thread(st, NULL), J = SG + O->i_th_jop; CHECK(SG, "signer kernel thread");
+    uint64_t SG = g_sg_th;
+    if (!SG) {
+        pthread_t st; pthread_create(&st, NULL, (void *(*)(void *))rc_signer_entry, (void *)g_sg); usleep(100000);
+        SG = own_thread(st, NULL); CHECK(SG, "signer kernel thread"); g_sg_th = SG;
+    }
+    uint64_t J = SG + O->i_th_jop;
     uint64_t own = inj_sign(1, 0x180001000ull, 0x1234);
     if (own == 0x180001000ull) {        // what is needed to tell a re-signed app from a device where this fails for another reason
         extern const struct mach_header_64 _mh_execute_header; uint64_t mine[3] = {0}, here = 0x180001000ull; register uint64_t r0 __asm__("x0") = here, r1 __asm__("x1") = 0x1234;
@@ -668,6 +675,7 @@ static int bootstrap_main(void) {
     g_pump_sign = sign_fn;
 
     // dummy thread (sleeps forever), exception ports
+    // (a new one each time: one that has slept since an earlier injection carries 0x40 in its AST word, which dm_set() refuses)
     pthread_t dt; pthread_create(&dt, NULL, pause_main, NULL); g_dport = pthread_mach_thread_np(dt); usleep(200000); g_D = own_thread(dt, NULL); CHECK(g_D, "dummy kernel thread");
     CHECK(mach_port_allocate(mach_task_self(), MACH_PORT_RIGHT_RECEIVE, &g_E1) == 0 && mach_port_insert_right(mach_task_self(), g_E1, g_E1, MACH_MSG_TYPE_MAKE_SEND) == 0, "port");
     CHECK(mach_port_allocate(mach_task_self(), MACH_PORT_RIGHT_RECEIVE, &g_inj_excport) == 0 && mach_port_insert_right(mach_task_self(), g_inj_excport, g_inj_excport, MACH_MSG_TYPE_MAKE_SEND) == 0, "port");
@@ -811,6 +819,7 @@ int inject_local(void) {
 }
 
 #ifdef RL_APP_ENGINE
+static pthread_t g_rest_thread; static int g_rest_running;
 // The other armed threads: each raises its guard exception once and continues unchanged.
 static void *armed_rest(void *unused) {
     pthread_setname_np("rl.armed");
@@ -896,11 +905,24 @@ int inject_target_phase2(void) {
     int rr = slow_restore(); STEP("call channel %s (%d calls through exception replies); the thread %s", rc ? "FAILED" : "built", g_slow, rr ? "was NOT given back" : "has its own state back");
     if (rc || rr) return -1;
 #ifdef RL_APP_ENGINE
-    pthread_t rest; pthread_create(&rest, NULL, armed_rest, NULL);
+    if (!pthread_create(&g_rest_thread, NULL, armed_rest, NULL)) g_rest_running = 1;
     return app_channel_rest();
 #endif
     target_alert();
     // the other armed threads: each continues unchanged when its exception comes
     for (int i = 0; i < 1200; i++) { static exc_state_msg t; if (!exc_recv(g_E1, &t, sizeof t, 3000)) { reply_unchanged(&t); L(@"[INJ] another armed thread came and was sent on unchanged (%d so far)", g_others); } }
     return 1;
+}
+
+void inject_reset(void) {
+    g_inj_stopping = 1;
+    if (MACH_PORT_VALID(g_E1)) { mach_port_mod_refs(mach_task_self(), g_E1, MACH_PORT_RIGHT_RECEIVE, -1); mach_port_deallocate(mach_task_self(), g_E1); g_E1 = MACH_PORT_NULL; }
+    if (MACH_PORT_VALID(g_inj_excport)) { mach_port_mod_refs(mach_task_self(), g_inj_excport, MACH_PORT_RIGHT_RECEIVE, -1); mach_port_deallocate(mach_task_self(), g_inj_excport); g_inj_excport = MACH_PORT_NULL; }
+#ifdef RL_APP_ENGINE
+    if (g_rest_running) { pthread_join(g_rest_thread, NULL); g_rest_running = 0; }
+#endif
+    pump_reset(&g_pumpA); pump_reset(&g_pumpB); pump_fn_reset();
+    g_inj_ready = 0; g_inj_armed = 0; g_inj_sbpid = 0; g_inj_excname = 0; g_inj_main_thread_port = 0;
+    g_ncand = 0; g_slow = 0; g_slowerr = 0; g_others = 0; g_tshared[0] = 0; g_X = 0;
+    g_target = nil; g_tbid = nil; g_tdir = nil; g_nopac = 0; g_live = 0;
 }
